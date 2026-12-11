@@ -1,0 +1,377 @@
+from __future__ import annotations
+
+import argparse
+import json
+import shutil
+import sys
+from pathlib import Path
+from typing import Any
+from google import genai
+
+from worker.ai_pipeline.schemas import CuratedClip, StageResult, VideoInputContext
+from worker.ai_pipeline.stage1_classify import run_stage1_classify
+from worker.ai_pipeline.stage2_scan import run_stage2_scan
+from worker.ai_pipeline.stage3_curate import format_few_shot_examples, run_stage3_curate
+from worker.config import Settings, load_settings
+from worker.media.cutter import cut_and_crop_clip
+from worker.media.downloader import (
+    BotBlockError,
+    download_clip_segment,
+    extract_youtube_video_id,
+    fetch_video_context,
+)
+from worker.media.face_tracker import analyze_clip_framing_best_effort
+from worker.media.subtitle import generate_clip_subtitles_best_effort
+from worker.utils.r2_storage import R2Storage, build_clip_object_key
+from worker.utils.retry import RateLimitExhaustedError
+from worker.utils.supabase_client import SupabaseRepository
+from worker.utils.telegram_bot import send_clip_preview
+
+
+def _run_pipeline_and_render(
+    youtube_url: str,
+    *,
+    settings: Settings,
+    genai_client: Any,
+    stage_results: list[StageResult[Any]],
+    fetch_context_fn=fetch_video_context,
+    stage1_fn=run_stage1_classify,
+    stage2_fn=run_stage2_scan,
+    stage3_fn=run_stage3_curate,
+    download_fn=download_clip_segment,
+    cut_fn=cut_and_crop_clip,
+    face_track_fn=analyze_clip_framing_best_effort,
+    few_shot_examples: list[dict[str, Any]] | None = None,
+) -> tuple[VideoInputContext, list[tuple[CuratedClip, Path]], list[str]]:
+    """Run metadata fetch, 3-stage Gemini AI pipeline, and per-clip FFmpeg rendering."""
+    settings.work_dir.mkdir(parents=True, exist_ok=True)
+    settings.output_dir.mkdir(parents=True, exist_ok=True)
+
+    ctx = fetch_context_fn(
+        youtube_url,
+        cookies_path=settings.cookies_path,
+        work_dir=settings.work_dir,
+    )
+    s1 = stage1_fn(
+        genai_client,
+        ctx,
+        model_name=settings.model_stage1,
+        max_retries=settings.max_retries,
+        base_wait_sec=settings.retry_wait_sec,
+    )
+    stage_results.append(s1)
+
+    s2 = stage2_fn(
+        genai_client,
+        ctx,
+        s1.data,
+        model_name=settings.model_stage2,
+        max_retries=settings.max_retries,
+        base_wait_sec=settings.retry_wait_sec,
+    )
+    stage_results.append(s2)
+
+    s3_kwargs: dict[str, Any] = {
+        "model_name": settings.model_stage3,
+        "max_retries": settings.max_retries,
+        "base_wait_sec": settings.retry_wait_sec,
+    }
+    if few_shot_examples:
+        s3_kwargs["few_shot_examples"] = few_shot_examples
+    s3 = stage3_fn(
+        genai_client,
+        s1.data,
+        s2.data,
+        **s3_kwargs,
+    )
+    stage_results.append(s3)
+
+    video_out_dir = settings.output_dir / ctx.youtube_video_id
+    video_out_dir.mkdir(parents=True, exist_ok=True)
+
+    rendered_items: list[tuple[CuratedClip, Path]] = []
+    errors: list[str] = []
+
+    for clip in s3.data.clips:
+        seg_work_dir = settings.work_dir / f"{ctx.youtube_video_id}_clip_{clip.rank}"
+        try:
+            src_path, offset_start, _ = download_fn(
+                youtube_url,
+                clip.start_time,
+                clip.end_time,
+                seg_work_dir,
+                cookies_path=settings.cookies_path,
+            )
+            out_path = video_out_dir / f"clip_{clip.rank}.mp4"
+            ass_path = generate_clip_subtitles_best_effort(
+                src_path,
+                seg_work_dir,
+                clip_start_sec=clip.start_time,
+                clip_end_sec=clip.end_time,
+                source_offset_sec=offset_start,
+                enabled=getattr(settings, "enable_subtitles", True),
+                model_size=getattr(settings, "whisper_model_size", "small"),
+                device=getattr(settings, "whisper_device", "cpu"),
+                compute_type=getattr(settings, "whisper_compute_type", "int8"),
+            )
+            framing_plan = face_track_fn(
+                src_path,
+                clip_start_sec=clip.start_time,
+                clip_end_sec=clip.end_time,
+                source_offset_sec=offset_start,
+                enabled=getattr(settings, "enable_face_tracking", True),
+                sample_fps=getattr(settings, "face_tracking_sample_fps", 2.0),
+                analysis_width=getattr(settings, "face_tracking_analysis_width", 480),
+            )
+            cut_kwargs: dict[str, Any] = {
+                "clip_start_sec": clip.start_time,
+                "clip_end_sec": clip.end_time,
+                "source_offset_sec": offset_start,
+                "hook_text": clip.hook_text,
+                "watermark_text": getattr(settings, "watermark_text", None),
+                "ass_path": ass_path,
+            }
+            if framing_plan is not None:
+                cut_kwargs["framing_plan"] = framing_plan
+            cut_fn(src_path, out_path, **cut_kwargs)
+            rendered_items.append((clip, out_path))
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"clip_rank_{clip.rank}: {exc}")
+        finally:
+            shutil.rmtree(seg_work_dir, ignore_errors=True)
+
+    if not rendered_items:
+        raise RuntimeError(f"All clips failed to render for {ctx.youtube_video_id}: {errors}")
+
+    return ctx, rendered_items, errors
+
+
+def _format_ai_usage(stage_results: list[StageResult[Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "stage": res.stage,
+            "model": res.model_name,
+            "prompt_tokens": res.prompt_tokens,
+            "output_tokens": res.output_tokens,
+        }
+        for res in stage_results
+    ]
+
+
+def run_local_clipper(
+    youtube_url: str,
+    *,
+    settings: Settings,
+    genai_client: Any = None,
+    fetch_context_fn=fetch_video_context,
+    stage1_fn=run_stage1_classify,
+    stage2_fn=run_stage2_scan,
+    stage3_fn=run_stage3_curate,
+    download_fn=download_clip_segment,
+    cut_fn=cut_and_crop_clip,
+    face_track_fn=analyze_clip_framing_best_effort,
+) -> dict[str, Any]:
+    """Execute the Fase 1 end-to-end clipping pipeline locally for a single YouTube URL."""
+    client = genai_client or genai.Client(api_key=settings.gemini_api_key)
+    stage_results: list[StageResult[Any]] = []
+
+    ctx, rendered_items, errors = _run_pipeline_and_render(
+        youtube_url,
+        settings=settings,
+        genai_client=client,
+        stage_results=stage_results,
+        fetch_context_fn=fetch_context_fn,
+        stage1_fn=stage1_fn,
+        stage2_fn=stage2_fn,
+        stage3_fn=stage3_fn,
+        download_fn=download_fn,
+        cut_fn=cut_fn,
+        face_track_fn=face_track_fn,
+    )
+
+    video_out_dir = settings.output_dir / ctx.youtube_video_id
+    manifest_path = video_out_dir / "clips_manifest.json"
+    summary = {
+        "youtube_video_id": ctx.youtube_video_id,
+        "youtube_url": youtube_url,
+        "title": ctx.title,
+        "ai_usage": _format_ai_usage(stage_results),
+        "rendered_clips": [
+            {**clip.model_dump(), "file_path": str(out_path)}
+            for clip, out_path in rendered_items
+        ],
+        "errors": errors,
+        "manifest_path": str(manifest_path),
+    }
+    manifest_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+    return summary
+
+
+def run_cloud_clipper(
+    *,
+    settings: Settings,
+    youtube_url: str | None = None,
+    repo: SupabaseRepository | None = None,
+    storage: R2Storage | None = None,
+    genai_client: Any = None,
+    fetch_context_fn=fetch_video_context,
+    stage1_fn=run_stage1_classify,
+    stage2_fn=run_stage2_scan,
+    stage3_fn=run_stage3_curate,
+    download_fn=download_clip_segment,
+    cut_fn=cut_and_crop_clip,
+    face_track_fn=analyze_clip_framing_best_effort,
+) -> dict[str, Any]:
+    """Execute the cloud worker: claim FIFO queue item, render clips, upload to R2, persist to Supabase."""
+    sb_repo = repo or SupabaseRepository.from_settings(settings)
+    r2_storage = storage or R2Storage.from_settings(settings)
+    client = genai_client or genai.Client(api_key=settings.gemini_api_key)
+
+    if youtube_url:
+        video_id = extract_youtube_video_id(youtube_url)
+        enqueued = sb_repo.enqueue_video(youtube_url=youtube_url, youtube_video_id=video_id)
+        queue_item = sb_repo.mark_queue_processing(enqueued["id"])
+    else:
+        queue_item = sb_repo.claim_next_queue_item()
+
+    if not queue_item:
+        return {"status": "IDLE", "message": "No eligible queued videos to process."}
+
+    queue_id = queue_item["id"]
+    target_url = queue_item["youtube_url"]
+    current_retry_count = int(queue_item.get("retry_count") or 0)
+    stage_results: list[StageResult[Any]] = []
+    video_out_dir: Path | None = None
+
+    few_shot_examples: list[dict[str, Any]] | None = None
+    top_limit = getattr(settings, "few_shot_top_clips_limit", 5)
+    if top_limit > 0 and hasattr(sb_repo, "get_top_performing_clips"):
+        try:
+            top_clips = sb_repo.get_top_performing_clips(limit=top_limit)
+            formatted_examples = format_few_shot_examples(top_clips, max_examples=top_limit)
+            few_shot_examples = formatted_examples or None
+        except Exception:  # noqa: BLE001
+            few_shot_examples = None
+
+    try:
+        ctx, rendered_items, errors = _run_pipeline_and_render(
+            target_url,
+            settings=settings,
+            genai_client=client,
+            stage_results=stage_results,
+            fetch_context_fn=fetch_context_fn,
+            stage1_fn=stage1_fn,
+            stage2_fn=stage2_fn,
+            stage3_fn=stage3_fn,
+            download_fn=download_fn,
+            cut_fn=cut_fn,
+            face_track_fn=face_track_fn,
+            few_shot_examples=few_shot_examples,
+        )
+        video_out_dir = settings.output_dir / ctx.youtube_video_id
+
+        sb_repo.insert_ai_logs_from_results(queue_id, stage_results, status="SUCCESS")
+
+        uploaded_clips: list[dict[str, Any]] = []
+        for clip, out_path in rendered_items:
+            try:
+                object_key = build_clip_object_key(ctx.youtube_video_id, clip.rank)
+                upload_res = r2_storage.upload_mp4(out_path, object_key)
+                clip_row = sb_repo.insert_clip(
+                    queue_id=queue_id,
+                    clip=clip,
+                    r2_object_key=upload_res.object_key,
+                    video_url=upload_res.public_url,
+                )
+                uploaded_clips.append(clip_row)
+                if getattr(settings, "has_telegram_config", False):
+                    try:
+                        send_clip_preview(
+                            clip_row,
+                            bot_token=settings.telegram_bot_token or "",
+                            chat_id=settings.telegram_chat_id or "",
+                        )
+                    except Exception as tg_exc:  # noqa: BLE001
+                        errors.append(f"telegram_rank_{clip.rank}: {tg_exc}")
+            except Exception as exc:  # noqa: BLE001
+                errors.append(f"upload_rank_{clip.rank}: {exc}")
+            finally:
+                out_path.unlink(missing_ok=True)
+
+        if not uploaded_clips:
+            error_msg = f"All clip uploads failed for {ctx.youtube_video_id}: {errors}"
+            sb_repo.mark_queue_failed(queue_id, error_log=error_msg)
+            return {
+                "status": "FAILED",
+                "queue_id": queue_id,
+                "youtube_video_id": ctx.youtube_video_id,
+                "error": error_msg,
+            }
+
+        combined_errors = "; ".join(errors) if errors else None
+        sb_repo.mark_queue_completed(queue_id, title=ctx.title, error_log=combined_errors)
+        return {
+            "status": "COMPLETED",
+            "queue_id": queue_id,
+            "youtube_video_id": ctx.youtube_video_id,
+            "title": ctx.title,
+            "ai_usage": _format_ai_usage(stage_results),
+            "uploaded_clips": uploaded_clips,
+            "errors": errors,
+        }
+
+    except (BotBlockError, RateLimitExhaustedError) as exc:
+        if stage_results:
+            sb_repo.insert_ai_logs_from_results(queue_id, stage_results, status="PARTIAL")
+        updated = sb_repo.mark_queue_retry_or_failed(
+            queue_id,
+            current_retry_count=current_retry_count,
+            error_log=str(exc),
+        )
+        return {
+            "status": updated["status"],
+            "queue_id": queue_id,
+            "error": str(exc),
+        }
+
+    except Exception as exc:  # noqa: BLE001
+        if stage_results:
+            sb_repo.insert_ai_logs_from_results(queue_id, stage_results, status="FAILED")
+        sb_repo.mark_queue_failed(queue_id, error_log=str(exc))
+        return {
+            "status": "FAILED",
+            "queue_id": queue_id,
+            "error": str(exc),
+        }
+
+    finally:
+        if video_out_dir is not None:
+            shutil.rmtree(video_out_dir, ignore_errors=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="AutoClip Worker Runner")
+    parser.add_argument("--url", default=None, help="Public YouTube video URL (optional; omit to process Supabase queue)")
+    parser.add_argument(
+        "--cloud",
+        action="store_true",
+        help="Persist results to Cloudflare R2 and Supabase even when --url is specified",
+    )
+    args = parser.parse_args()
+
+    use_cloud = args.cloud or not args.url
+    settings = load_settings(require_gemini_key=True, require_cloud=use_cloud)
+
+    if use_cloud:
+        result = run_cloud_clipper(settings=settings, youtube_url=args.url)
+        print(json.dumps(result, ensure_ascii=False, indent=2))
+        if result.get("status") == "FAILED":
+            sys.exit(1)
+        return
+
+    summary = run_local_clipper(args.url, settings=settings)
+    print(json.dumps(summary, ensure_ascii=False, indent=2))
+
+
+if __name__ == "__main__":
+    main()

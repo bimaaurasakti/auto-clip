@@ -1,0 +1,140 @@
+from pathlib import Path
+import yaml
+
+
+def test_daily_clipper_workflow_structure() -> None:
+    wf_path = Path(".github/workflows/daily_clipper.yml")
+    assert wf_path.exists()
+    data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+
+    # PyYAML parses `on:` as boolean True unless quoted; support both
+    triggers = data.get("on") if "on" in data else data.get(True)
+    assert "schedule" in triggers
+    assert "workflow_dispatch" in triggers
+    assert "clip" in data["jobs"]
+    steps = data["jobs"]["clip"]["steps"]
+    assert any("worker/requirements.txt" in str(s) for s in steps)
+
+
+def test_daily_clipper_workflow_constraints() -> None:
+    wf_path = Path(".github/workflows/daily_clipper.yml")
+    assert wf_path.exists()
+    data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+
+    triggers = data.get("on") if "on" in data else data.get(True)
+    assert triggers["schedule"] == [{"cron": "0 0 * * *"}]
+
+    yt_input = triggers["workflow_dispatch"]["inputs"]["youtube_url"]
+    assert yt_input["required"] is False
+    assert yt_input["type"] == "string"
+
+    steps = data["jobs"]["clip"]["steps"]
+    steps_str = str(steps)
+    assert "3.11" in steps_str
+    assert "ffmpeg" in steps_str
+    assert "/tmp/yt_cookies.txt" in steps_str
+    assert "python -m worker.main_clipper" in steps_str
+
+    cleanup_steps = [s for s in steps if "/tmp/yt_cookies.txt" in str(s.get("run", "")) and s.get("if") == "always()"]
+    assert len(cleanup_steps) == 1
+
+    worker_step = next(s for s in steps if s.get("name") == "Run AutoClip Worker")
+    env = worker_step["env"]
+    for secret_key in (
+        "SUPABASE_URL",
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "R2_ACCOUNT_ID",
+        "R2_ACCESS_KEY_ID",
+        "R2_SECRET_ACCESS_KEY",
+        "R2_BUCKET_NAME",
+        "R2_PUBLIC_URL",
+    ):
+        assert secret_key in env
+
+
+def test_publish_clip_workflow_structure_and_secrets() -> None:
+    wf_path = Path(".github/workflows/publish_clip.yml")
+    assert wf_path.exists()
+    data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+
+    triggers = data.get("on") if "on" in data else data.get(True)
+    assert "workflow_dispatch" in triggers
+    clip_input = triggers["workflow_dispatch"]["inputs"]["clip_id"]
+    assert clip_input["required"] is True
+    assert clip_input["type"] == "string"
+
+    assert "publish" in data["jobs"]
+    steps = data["jobs"]["publish"]["steps"]
+    steps_str = str(steps)
+    assert "3.11" in steps_str
+    assert "worker/requirements.txt" in steps_str
+    assert "python -m worker.main_publisher" in steps_str
+
+    pub_step = next(s for s in steps if s.get("name") == "Run Multi-Platform Publisher")
+    env = pub_step["env"]
+    for key in (
+        "INPUT_CLIP_ID",
+        "SUPABASE_URL",
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "R2_ACCOUNT_ID",
+        "R2_ACCESS_KEY_ID",
+        "R2_SECRET_ACCESS_KEY",
+        "R2_BUCKET_NAME",
+        "R2_PUBLIC_URL",
+        "YT_CLIENT_ID",
+        "YT_CLIENT_SECRET",
+        "YT_REFRESH_TOKEN",
+        "IG_USER_ID",
+        "IG_ACCESS_TOKEN",
+        "TIKTOK_ACCESS_TOKEN",
+    ):
+        assert key in env
+
+
+def test_rerender_clip_workflow_structure() -> None:
+    wf_path = Path(".github/workflows/rerender_clip.yml")
+    assert wf_path.exists()
+    data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+
+    triggers = data.get("on") if "on" in data else data.get(True)
+    assert "workflow_dispatch" in triggers
+    clip_input = triggers["workflow_dispatch"]["inputs"]["clip_id"]
+    assert clip_input["required"] is True
+    assert clip_input["type"] == "string"
+
+    steps = data["jobs"]["rerender"]["steps"]
+    steps_str = str(steps)
+    assert "ffmpeg" in steps_str
+    assert "python -m worker.main_rerender" in steps_str
+    assert "GEMINI_API_KEY" not in steps_str
+
+
+def test_rss_ingest_workflow_structure() -> None:
+    wf_path = Path(".github/workflows/rss_ingest.yml")
+    assert wf_path.exists()
+    data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+
+    triggers = data.get("on") if "on" in data else data.get(True)
+    assert "schedule" in triggers
+    assert "workflow_dispatch" in triggers
+
+    steps = data["jobs"]["ingest"]["steps"]
+    steps_str = str(steps)
+    assert "python -m worker.rss_ingest" in steps_str
+
+
+def test_sync_analytics_and_scheduled_publish_workflows() -> None:
+    sync_path = Path(".github/workflows/sync_analytics.yml")
+    assert sync_path.exists()
+    sync_data = yaml.safe_load(sync_path.read_text(encoding="utf-8"))
+    sync_triggers = sync_data.get("on") if "on" in sync_data else sync_data.get(True)
+    assert "schedule" in sync_triggers
+    assert "workflow_dispatch" in sync_triggers
+    sync_steps = sync_data["jobs"]["sync"]["steps"]
+    assert "python -m worker.sync_analytics" in str(sync_steps)
+
+    pub_path = Path(".github/workflows/publish_clip.yml")
+    pub_data = yaml.safe_load(pub_path.read_text(encoding="utf-8"))
+    pub_triggers = pub_data.get("on") if "on" in pub_data else pub_data.get(True)
+    assert "schedule" in pub_triggers
+    assert "--process-due" in str(pub_data["jobs"]["publish"]["steps"])

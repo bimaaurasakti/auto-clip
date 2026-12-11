@@ -1,0 +1,290 @@
+from __future__ import annotations
+
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Callable, Sequence
+
+
+class SubtitleError(RuntimeError):
+    """Raised when audio extraction or subtitle transcription fails."""
+
+
+@dataclass(frozen=True)
+class WordTiming:
+    word: str
+    start: float
+    end: float
+
+
+@dataclass(frozen=True)
+class SubtitleSegment:
+    start: float
+    end: float
+    words: list[WordTiming]
+
+
+def format_ass_timestamp(seconds: float) -> str:
+    """Format seconds into ASS timestamp H:MM:SS.cc (centiseconds)."""
+    clamped = max(0.0, float(seconds))
+    total_cs = int(round(clamped * 100))
+    hours = total_cs // 360000
+    rem = total_cs % 360000
+    minutes = rem // 6000
+    rem = rem % 6000
+    secs = rem // 100
+    cs = rem % 100
+    return f"{hours}:{minutes:02d}:{secs:02d}.{cs:02d}"
+
+
+def escape_ass_text(text: str) -> str:
+    """Escape characters with special meaning in ASS dialogue text."""
+    return (
+        text.replace("\\", r"\\")
+        .replace("{", r"\{")
+        .replace("}", r"\}")
+        .replace("\r\n", " ")
+        .replace("\n", " ")
+        .strip()
+    )
+
+
+def _chunk_words(
+    words: Sequence[WordTiming],
+    *,
+    max_words_per_line: int = 4,
+    max_chars_per_line: int = 28,
+) -> list[list[WordTiming]]:
+    chunks: list[list[WordTiming]] = []
+    current: list[WordTiming] = []
+    current_chars = 0
+
+    for word in words:
+        clean = word.word.strip()
+        if not clean:
+            continue
+        projected_chars = current_chars + (1 if current else 0) + len(clean)
+        if current and (
+            len(current) >= max_words_per_line or projected_chars > max_chars_per_line
+        ):
+            chunks.append(current)
+            current = [word]
+            current_chars = len(clean)
+        else:
+            current.append(word)
+            current_chars = projected_chars
+
+    if current:
+        chunks.append(current)
+    return chunks
+
+
+def build_karaoke_ass(
+    segments: Sequence[SubtitleSegment],
+    *,
+    play_res_x: int = 1080,
+    play_res_y: int = 1920,
+    font_name: str = "Arial",
+    font_size: int = 64,
+    primary_color: str = "&H0000FFFF",
+    secondary_color: str = "&H00FFFFFF",
+    outline_color: str = "&H00000000",
+    margin_v: int = 260,
+    max_words_per_line: int = 4,
+) -> str:
+    """Build an ASS subtitle document with word-by-word karaoke (\\kf) highlighting."""
+    header = "\n".join(
+        [
+            "[Script Info]",
+            "ScriptType: v4.00+",
+            f"PlayResX: {play_res_x}",
+            f"PlayResY: {play_res_y}",
+            "WrapStyle: 2",
+            "ScaledBorderAndShadow: yes",
+            "",
+            "[V4+ Styles]",
+            (
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+                "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
+                "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+                "Alignment, MarginL, MarginR, MarginV, Encoding"
+            ),
+            (
+                f"Style: Karaoke,{font_name},{font_size},{primary_color},{secondary_color},"
+                f"{outline_color},&H80000000,-1,0,0,0,100,100,0,0,1,4,2,2,60,60,{margin_v},1"
+            ),
+            "",
+            "[Events]",
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+        ]
+    )
+
+    events: list[str] = []
+    for segment in segments:
+        chunks = _chunk_words(segment.words, max_words_per_line=max_words_per_line)
+        for chunk in chunks:
+            line_start = chunk[0].start
+            line_end = max(line_start + 0.1, chunk[-1].end)
+            karaoke_tokens: list[str] = []
+            for idx, word in enumerate(chunk):
+                clean = escape_ass_text(word.word)
+                if not clean:
+                    continue
+                dur_cs = max(1, int(round(max(0.01, word.end - word.start) * 100)))
+                suffix = " " if idx < len(chunk) - 1 else ""
+                karaoke_tokens.append(f"{{\\kf{dur_cs}}}{clean}{suffix}")
+
+            if not karaoke_tokens:
+                continue
+
+            events.append(
+                f"Dialogue: 0,{format_ass_timestamp(line_start)},{format_ass_timestamp(line_end)},"
+                f"Karaoke,,0,0,0,,{''.join(karaoke_tokens)}"
+            )
+
+    return header + ("\n" + "\n".join(events) if events else "") + "\n"
+
+
+def extract_clip_audio(
+    source_path: Path,
+    audio_path: Path,
+    *,
+    clip_start_sec: float,
+    clip_end_sec: float,
+    source_offset_sec: float = 0.0,
+    run_cmd=subprocess.run,
+) -> Path:
+    """Extract 16kHz mono WAV audio for the exact trimmed clip window."""
+    duration = clip_end_sec - clip_start_sec
+    if duration <= 0:
+        raise ValueError("clip_end_sec must be greater than clip_start_sec")
+
+    seek_sec = max(0.0, clip_start_sec - source_offset_sec)
+    audio_path.parent.mkdir(parents=True, exist_ok=True)
+
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        f"{seek_sec:.3f}",
+        "-i",
+        str(source_path),
+        "-t",
+        f"{duration:.3f}",
+        "-vn",
+        "-acodec",
+        "pcm_s16le",
+        "-ar",
+        "16000",
+        "-ac",
+        "1",
+        str(audio_path),
+    ]
+    res = run_cmd(cmd, capture_output=True, text=True, check=False)
+    if res.returncode != 0 or not audio_path.exists():
+        raise SubtitleError(f"FFmpeg audio extraction failed: {res.stderr.strip()}")
+    return audio_path
+
+
+def _default_whisper_model_factory(
+    *,
+    model_size: str,
+    device: str,
+    compute_type: str,
+) -> Any:
+    try:
+        from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+    except ImportError as exc:
+        raise SubtitleError(
+            "faster-whisper is not installed; install worker/requirements.txt to enable subtitles."
+        ) from exc
+
+    return WhisperModel(model_size, device=device, compute_type=compute_type)
+
+
+def transcribe_to_ass(
+    media_path: Path,
+    output_ass_path: Path,
+    *,
+    model_size: str = "small",
+    device: str = "cpu",
+    compute_type: str = "int8",
+    language: str | None = None,
+    model_factory: Callable[..., Any] | None = None,
+) -> Path | None:
+    """Transcribe media with faster-whisper word timestamps and write an ASS karaoke file."""
+    factory = model_factory or _default_whisper_model_factory
+    model = factory(model_size=model_size, device=device, compute_type=compute_type)
+
+    raw_segments, _info = model.transcribe(
+        str(media_path),
+        word_timestamps=True,
+        language=language,
+        vad_filter=True,
+    )
+
+    parsed_segments: list[SubtitleSegment] = []
+    for seg in raw_segments:
+        raw_words = getattr(seg, "words", None) or []
+        words: list[WordTiming] = []
+        for w in raw_words:
+            text = str(getattr(w, "word", "")).strip()
+            if not text:
+                continue
+            w_start = float(getattr(w, "start", getattr(seg, "start", 0.0)))
+            w_end = float(getattr(w, "end", w_start + 0.1))
+            words.append(WordTiming(word=text, start=w_start, end=max(w_start + 0.02, w_end)))
+
+        if words:
+            parsed_segments.append(
+                SubtitleSegment(
+                    start=float(getattr(seg, "start", words[0].start)),
+                    end=float(getattr(seg, "end", words[-1].end)),
+                    words=words,
+                )
+            )
+
+    if not parsed_segments:
+        return None
+
+    ass_content = build_karaoke_ass(parsed_segments)
+    output_ass_path.parent.mkdir(parents=True, exist_ok=True)
+    output_ass_path.write_text(ass_content, encoding="utf-8")
+    return output_ass_path
+
+
+def generate_clip_subtitles_best_effort(
+    source_path: Path,
+    work_dir: Path,
+    *,
+    clip_start_sec: float,
+    clip_end_sec: float,
+    source_offset_sec: float = 0.0,
+    enabled: bool = True,
+    model_size: str = "small",
+    device: str = "cpu",
+    compute_type: str = "int8",
+    subtitle_fn: Callable[..., Path | None] = transcribe_to_ass,
+) -> Path | None:
+    """Extract clip audio and transcribe karaoke .ass subtitles; return None on skip/failure."""
+    if not enabled:
+        return None
+    try:
+        wav_path = work_dir / "audio.wav"
+        extract_clip_audio(
+            source_path,
+            wav_path,
+            clip_start_sec=clip_start_sec,
+            clip_end_sec=clip_end_sec,
+            source_offset_sec=source_offset_sec,
+        )
+        ass_path = work_dir / "subtitles.ass"
+        return subtitle_fn(
+            wav_path,
+            ass_path,
+            model_size=model_size,
+            device=device,
+            compute_type=compute_type,
+        )
+    except Exception:  # noqa: BLE001
+        return None

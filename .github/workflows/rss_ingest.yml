@@ -1,0 +1,44 @@
+name: YouTube RSS Channel Ingest
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      max_per_channel:
+        description: "Maximum latest videos to inspect per monitored channel"
+        required: false
+        default: "3"
+        type: string
+
+jobs:
+  ingest:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: worker/requirements.txt
+
+      - name: Install Python dependencies
+        run: pip install -r worker/requirements.txt
+
+      - name: Run RSS Ingest Worker
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          MAX_PER_CHANNEL: ${{ github.event.inputs.max_per_channel || '3' }}
+        run: |
+          python -m worker.rss_ingest --max-per-channel "$MAX_PER_CHANNEL"

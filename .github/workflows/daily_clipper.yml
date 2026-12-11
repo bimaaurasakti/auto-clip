@@ -1,0 +1,80 @@
+name: Daily Auto-Clipper
+
+permissions:
+  contents: read
+
+on:
+  schedule:
+    - cron: "0 0 * * *"
+  workflow_dispatch:
+    inputs:
+      youtube_url:
+        description: "Optional YouTube URL override for manual test"
+        required: false
+        type: string
+
+jobs:
+  clip:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: worker/requirements.txt
+
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install Python dependencies
+        run: pip install -r worker/requirements.txt
+
+      - name: Prepare YouTube cookies (optional)
+        if: ${{ secrets.YOUTUBE_COOKIES_TXT != '' }}
+        env:
+          YOUTUBE_COOKIES_TXT: ${{ secrets.YOUTUBE_COOKIES_TXT }}
+        run: |
+          printf '%s' "$YOUTUBE_COOKIES_TXT" > /tmp/yt_cookies.txt
+
+      - name: Run AutoClip Worker
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          YOUTUBE_COOKIES_PATH: /tmp/yt_cookies.txt
+          INPUT_YOUTUBE_URL: ${{ github.event.inputs.youtube_url }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+          WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || '@AutoClip' }}
+          ENABLE_SUBTITLES: ${{ vars.ENABLE_SUBTITLES || 'true' }}
+          WHISPER_MODEL_SIZE: ${{ vars.WHISPER_MODEL_SIZE || 'small' }}
+          ENABLE_FACE_TRACKING: ${{ vars.ENABLE_FACE_TRACKING || 'true' }}
+          FACE_TRACKING_SAMPLE_FPS: ${{ vars.FACE_TRACKING_SAMPLE_FPS || '2.0' }}
+          FEW_SHOT_TOP_CLIPS_LIMIT: ${{ vars.FEW_SHOT_TOP_CLIPS_LIMIT || '5' }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          if [ -n "$INPUT_YOUTUBE_URL" ]; then
+            if [ -n "$SUPABASE_URL" ]; then
+              python -m worker.main_clipper --url "$INPUT_YOUTUBE_URL" --cloud
+            else
+              python -m worker.main_clipper --url "$INPUT_YOUTUBE_URL"
+            fi
+          else
+            python -m worker.main_clipper
+          fi
+
+      - name: Cleanup cookies
+        if: always()
+        run: rm -f /tmp/yt_cookies.txt

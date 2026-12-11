@@ -1,0 +1,190 @@
+from pathlib import Path
+from types import SimpleNamespace
+import pytest
+
+from worker.media.cutter import (
+    MediaRenderError,
+    build_hook_banner_filter,
+    build_render_filter_chain,
+    build_vertical_crop_filter,
+    build_watermark_filter,
+    cut_and_crop_clip,
+    escape_ffmpeg_drawtext,
+    escape_ffmpeg_filter_path,
+)
+from worker.media.face_tracker import FramingPlan
+
+
+def test_build_vertical_crop_filter_supports_landscape_and_portrait() -> None:
+    vf = build_vertical_crop_filter()
+    assert "1080:1920" in vf
+    assert "crop=" in vf
+
+
+def test_cut_and_crop_clip_computes_relative_seek_and_invokes_ffmpeg(tmp_path: Path) -> None:
+    src = tmp_path / "source.mp4"
+    src.write_bytes(b"video")
+    out = tmp_path / "out" / "clip_1.mp4"
+    captured: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        captured.append(cmd)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"rendered")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    result = cut_and_crop_clip(
+        src,
+        out,
+        clip_start_sec=60.0,
+        clip_end_sec=95.0,
+        source_offset_sec=55.0,
+        run_cmd=fake_run,
+    )
+
+    assert result == out
+    cmd = captured[0]
+    assert "-ss" in cmd and cmd[cmd.index("-ss") + 1] == "5.000"
+    assert "-t" in cmd and cmd[cmd.index("-t") + 1] == "35.000"
+    assert "-c:v" in cmd and "libx264" in cmd
+
+
+def test_cut_and_crop_clip_raises_on_ffmpeg_failure(tmp_path: Path) -> None:
+    src = tmp_path / "source.mp4"
+    src.write_bytes(b"video")
+
+    def fail_run(*args, **kwargs):
+        return SimpleNamespace(returncode=1, stdout="", stderr="ffmpeg error")
+
+    with pytest.raises(MediaRenderError):
+        cut_and_crop_clip(
+            src,
+            tmp_path / "out.mp4",
+            clip_start_sec=10.0,
+            clip_end_sec=30.0,
+            run_cmd=fail_run,
+        )
+
+
+def test_build_render_filter_chain_includes_hook_banner_watermark_and_ass(tmp_path: Path) -> None:
+    ass_file = tmp_path / "sub:1.ass"
+    ass_file.write_text("[Script Info]\n", encoding="utf-8")
+
+    chain = build_render_filter_chain(
+        hook_text="Rahasia 99% orang gagal di sini!",
+        hook_duration_sec=4.0,
+        watermark_text="@AutoClip",
+        ass_path=ass_file,
+    )
+    assert "crop=" in chain
+    assert "drawtext=" in chain
+    assert "between(t,0,4.00)" in chain
+    assert "@AutoClip" in chain
+    assert "ass='" in chain
+
+
+def test_escape_ffmpeg_drawtext_and_path() -> None:
+    escaped = escape_ffmpeg_drawtext("100%: Don't stop, go!")
+    assert r"\:" in escaped
+    assert r"\'" in escaped
+    assert r"\%" in escaped
+    assert r"\," in escaped
+
+    win_path = Path("C:/tmp/my:sub'1.ass")
+    escaped_path = escape_ffmpeg_filter_path(win_path)
+    assert "\\" not in escaped_path or r"\:" in escaped_path or r"\'" in escaped_path
+    assert "C\\:" in escaped_path
+
+
+def test_build_hook_and_watermark_filters_skip_empty_text() -> None:
+    assert build_hook_banner_filter("   ") is None
+    assert build_watermark_filter("") is None
+
+
+def test_cut_and_crop_clip_passes_hook_watermark_and_ass_to_ffmpeg(tmp_path: Path) -> None:
+    src = tmp_path / "source.mp4"
+    src.write_bytes(b"video")
+    ass_file = tmp_path / "clip.ass"
+    ass_file.write_text("[Script Info]\n", encoding="utf-8")
+    out = tmp_path / "out.mp4"
+    captured: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        captured.append(cmd)
+        out.write_bytes(b"rendered")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    cut_and_crop_clip(
+        src,
+        out,
+        clip_start_sec=10.0,
+        clip_end_sec=40.0,
+        hook_text="Kenapa ini viral?",
+        hook_duration_sec=3.5,
+        watermark_text="@AutoClip",
+        ass_path=ass_file,
+        run_cmd=fake_run,
+    )
+
+    vf = captured[0][captured[0].index("-vf") + 1]
+    assert "between(t,0,3.50)" in vf
+    assert "@AutoClip" in vf
+    assert "ass='" in vf
+
+
+def test_cut_and_crop_clip_supports_single_speaker_and_split_screen_framing(tmp_path: Path) -> None:
+    src = tmp_path / "source.mp4"
+    src.write_bytes(b"video")
+    out_single = tmp_path / "single.mp4"
+    out_split = tmp_path / "split.mp4"
+    captured: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        captured.append(cmd)
+        Path(cmd[-1]).write_bytes(b"rendered")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    single_plan = FramingPlan(
+        mode="single_speaker",
+        source_width=1920,
+        source_height=1080,
+        keyframes=((0.0, 0.25), (3.0, 0.75)),
+        samples_analyzed=6,
+    )
+    cut_and_crop_clip(
+        src,
+        out_single,
+        clip_start_sec=10.0,
+        clip_end_sec=20.0,
+        framing_plan=single_plan,
+        run_cmd=fake_run,
+    )
+    assert "-vf" in captured[0]
+    assert "if(lt(t," in captured[0][captured[0].index("-vf") + 1]
+
+    split_plan = FramingPlan(
+        mode="split_screen",
+        source_width=1920,
+        source_height=1080,
+        top_speaker=(0.22, 0.4),
+        bottom_speaker=(0.78, 0.4),
+        samples_analyzed=6,
+    )
+    cut_and_crop_clip(
+        src,
+        out_split,
+        clip_start_sec=10.0,
+        clip_end_sec=20.0,
+        hook_text="Debat Panas!",
+        watermark_text="@AutoClip",
+        framing_plan=split_plan,
+        run_cmd=fake_run,
+    )
+    split_cmd = captured[1]
+    assert "-filter_complex" in split_cmd
+    assert "-vf" not in split_cmd
+    fc = split_cmd[split_cmd.index("-filter_complex") + 1]
+    assert "vstack=inputs=2[stacked]" in fc
+    assert "Debat Panas!" in fc
+    assert "[vout]" in split_cmd
+    assert "0:a?" in split_cmd

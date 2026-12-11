@@ -1,0 +1,66 @@
+name: Re-Trim & Rerender Clip
+
+permissions:
+  contents: read
+
+on:
+  workflow_dispatch:
+    inputs:
+      clip_id:
+        description: "UUID of the clip row in Supabase clips table"
+        required: true
+        type: string
+
+jobs:
+  rerender:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: worker/requirements.txt
+
+      - name: Install FFmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+
+      - name: Install Python dependencies
+        run: pip install -r worker/requirements.txt
+
+      - name: Prepare YouTube cookies (optional)
+        if: ${{ secrets.YOUTUBE_COOKIES_TXT != '' }}
+        env:
+          YOUTUBE_COOKIES_TXT: ${{ secrets.YOUTUBE_COOKIES_TXT }}
+        run: |
+          printf '%s' "$YOUTUBE_COOKIES_TXT" > /tmp/yt_cookies.txt
+
+      - name: Run Rerender Worker (No Gemini AI)
+        env:
+          INPUT_CLIP_ID: ${{ github.event.inputs.clip_id }}
+          YOUTUBE_COOKIES_PATH: /tmp/yt_cookies.txt
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+          WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || '@AutoClip' }}
+          ENABLE_SUBTITLES: ${{ vars.ENABLE_SUBTITLES || 'true' }}
+          WHISPER_MODEL_SIZE: ${{ vars.WHISPER_MODEL_SIZE || 'small' }}
+          ENABLE_FACE_TRACKING: ${{ vars.ENABLE_FACE_TRACKING || 'true' }}
+          FACE_TRACKING_SAMPLE_FPS: ${{ vars.FACE_TRACKING_SAMPLE_FPS || '2.0' }}
+        run: |
+          python -m worker.main_rerender --clip-id "$INPUT_CLIP_ID"
+
+      - name: Cleanup cookies
+        if: always()
+        run: rm -f /tmp/yt_cookies.txt

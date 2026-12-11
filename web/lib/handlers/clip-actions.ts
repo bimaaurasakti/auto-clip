@@ -1,0 +1,681 @@
+import { NextRequest, NextResponse } from "next/server";
+import { getWebEnv, type WebEnv } from "@/lib/env";
+import {
+  GithubTriggerApiError,
+  GithubTriggerConfigError,
+  triggerPublishClipWorkflow,
+  triggerRerenderClipWorkflow,
+} from "@/lib/github";
+import { deleteR2Object } from "@/lib/r2";
+import {
+  createSupabaseWebRepository,
+  NotFoundError,
+  type WebRepository,
+} from "@/lib/supabase";
+import {
+  PUBLISH_PLATFORMS,
+  type ClipItem,
+  type ClipUpdatePatch,
+  type ClipValidationStatus,
+  type PublishPlatform,
+} from "@/lib/types";
+
+export interface ClipRouteContext {
+  params: Promise<{ id: string }>;
+}
+
+export interface ClipActionHandlersDeps {
+  repo?: WebRepository;
+  env?: WebEnv;
+  fetchImpl?: typeof fetch;
+  triggerPublishWorkflow?: typeof triggerPublishClipWorkflow;
+  triggerRerenderWorkflow?: typeof triggerRerenderClipWorkflow;
+  deleteR2ObjectFn?: typeof deleteR2Object;
+  now?: () => Date;
+}
+
+const ACTIONABLE_CLIP_STATUSES: ReadonlySet<ClipValidationStatus> = new Set([
+  "PENDING_REVIEW",
+  "PARTIAL_FAILED",
+]);
+
+const YT_TITLE_MAX_LENGTH = 100;
+const RETRIM_MIN_DURATION_SEC = 5;
+const RETRIM_MAX_DURATION_SEC = 90;
+
+interface ParsedRetrimBody {
+  startTime: number;
+  endTime: number;
+}
+
+function parseRetrimPayload(
+  rawText: string,
+): { ok: true; data: ParsedRetrimBody } | { ok: false; error: string } {
+  if (rawText.trim().length === 0) {
+    return { ok: false, error: "Payload startTime dan endTime wajib diisi." };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: "Payload JSON tidak valid." };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "Payload JSON harus berupa objek." };
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const startTime = Number(record.startTime);
+  const endTime = Number(record.endTime);
+
+  if (!Number.isFinite(startTime) || startTime < 0) {
+    return { ok: false, error: "startTime harus berupa angka >= 0." };
+  }
+  if (!Number.isFinite(endTime) || endTime <= startTime) {
+    return { ok: false, error: "endTime harus lebih besar dari startTime." };
+  }
+
+  const duration = endTime - startTime;
+  if (duration < RETRIM_MIN_DURATION_SEC || duration > RETRIM_MAX_DURATION_SEC) {
+    return {
+      ok: false,
+      error: `Durasi klip Re-Trim harus antara ${RETRIM_MIN_DURATION_SEC} hingga ${RETRIM_MAX_DURATION_SEC} detik.`,
+    };
+  }
+
+  return {
+    ok: true,
+    data: {
+      startTime: Number(startTime.toFixed(2)),
+      endTime: Number(endTime.toFixed(2)),
+    },
+  };
+}
+
+interface ParsedApproveBody {
+  ytTitle?: string | null;
+  ytDescription?: string | null;
+  tiktokCaption?: string | null;
+  igCaption?: string | null;
+  targetPlatforms?: PublishPlatform[];
+  scheduledAt?: string | null;
+}
+
+function isPublishPlatform(value: string): value is PublishPlatform {
+  return (PUBLISH_PLATFORMS as readonly string[]).includes(value);
+}
+
+function parseOptionalTextField(
+  record: Record<string, unknown>,
+  field: string,
+): { ok: true; provided: boolean; value: string | null } | { ok: false; error: string } {
+  if (!(field in record) || record[field] === undefined) {
+    return { ok: true, provided: false, value: null };
+  }
+  const raw = record[field];
+  if (raw === null) {
+    return { ok: true, provided: true, value: null };
+  }
+  if (typeof raw !== "string") {
+    return { ok: false, error: `Field ${field} harus berupa string atau null.` };
+  }
+  const trimmed = raw.trim();
+  return { ok: true, provided: true, value: trimmed.length > 0 ? trimmed : null };
+}
+
+function parseApprovePayload(
+  rawText: string,
+  nowDate: Date = new Date(),
+): { ok: true; data: ParsedApproveBody } | { ok: false; error: string } {
+  if (rawText.trim().length === 0) {
+    return { ok: true, data: {} };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: "Payload JSON tidak valid." };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "Payload JSON harus berupa objek." };
+  }
+
+  const record = parsed as Record<string, unknown>;
+  const data: ParsedApproveBody = {};
+
+  const ytTitleRes = parseOptionalTextField(record, "ytTitle");
+  if (!ytTitleRes.ok) return ytTitleRes;
+  if (ytTitleRes.provided) {
+    if (ytTitleRes.value && ytTitleRes.value.length > YT_TITLE_MAX_LENGTH) {
+      return {
+        ok: false,
+        error: `Judul YouTube Shorts maksimal ${YT_TITLE_MAX_LENGTH} karakter.`,
+      };
+    }
+    data.ytTitle = ytTitleRes.value;
+  }
+
+  const ytDescRes = parseOptionalTextField(record, "ytDescription");
+  if (!ytDescRes.ok) return ytDescRes;
+  if (ytDescRes.provided) data.ytDescription = ytDescRes.value;
+
+  const tiktokRes = parseOptionalTextField(record, "tiktokCaption");
+  if (!tiktokRes.ok) return tiktokRes;
+  if (tiktokRes.provided) data.tiktokCaption = tiktokRes.value;
+
+  const igRes = parseOptionalTextField(record, "igCaption");
+  if (!igRes.ok) return igRes;
+  if (igRes.provided) data.igCaption = igRes.value;
+
+  if ("targetPlatforms" in record && record.targetPlatforms !== undefined) {
+    if (!Array.isArray(record.targetPlatforms)) {
+      return { ok: false, error: "Field targetPlatforms harus berupa array." };
+    }
+    const normalized: PublishPlatform[] = [];
+    for (const item of record.targetPlatforms) {
+      if (typeof item !== "string") {
+        return { ok: false, error: "Setiap target platform harus berupa string." };
+      }
+      const lower = item.trim().toLowerCase();
+      if (!isPublishPlatform(lower)) {
+        return {
+          ok: false,
+          error: `Target platform tidak dikenal: ${item}. Gunakan youtube, tiktok, atau instagram.`,
+        };
+      }
+      if (!normalized.includes(lower)) {
+        normalized.push(lower);
+      }
+    }
+    if (normalized.length === 0) {
+      return { ok: false, error: "Pilih minimal satu platform tujuan publikasi." };
+    }
+    data.targetPlatforms = normalized;
+  }
+
+  if ("scheduledAt" in record && record.scheduledAt !== undefined) {
+    const rawSched = record.scheduledAt;
+    if (rawSched === null || (typeof rawSched === "string" && rawSched.trim() === "")) {
+      data.scheduledAt = null;
+    } else if (typeof rawSched !== "string") {
+      return {
+        ok: false,
+        error: "Field scheduledAt harus berupa string ISO timestamp atau null.",
+      };
+    } else {
+      const parsedMs = Date.parse(rawSched);
+      if (Number.isNaN(parsedMs)) {
+        return { ok: false, error: "Format scheduledAt tidak valid." };
+      }
+      if (parsedMs <= nowDate.getTime() + 60_000) {
+        return {
+          ok: false,
+          error: "Waktu jadwal publikasi harus minimal 1 menit di masa depan.",
+        };
+      }
+      data.scheduledAt = new Date(parsedMs).toISOString();
+    }
+  }
+
+  return { ok: true, data };
+}
+
+function getAlreadyPublishedPlatforms(clip: ClipItem): PublishPlatform[] {
+  const results = clip.publish_results ?? {};
+  const published: PublishPlatform[] = [];
+  for (const platform of PUBLISH_PLATFORMS) {
+    const entry = results[platform];
+    if (
+      entry &&
+      typeof entry === "object" &&
+      !Array.isArray(entry) &&
+      String((entry as { status?: unknown }).status ?? "").toUpperCase() ===
+        "PUBLISHED"
+    ) {
+      published.push(platform);
+    }
+  }
+  return published;
+}
+
+function resolveFinalTargetPlatforms(
+  clip: ClipItem,
+  requested?: PublishPlatform[],
+): PublishPlatform[] {
+  const alreadyPublished = getAlreadyPublishedPlatforms(clip);
+  const existingValid = clip.target_platforms
+    .map((p) => p.trim().toLowerCase())
+    .filter(isPublishPlatform);
+  const base =
+    requested ??
+    (existingValid.length > 0 ? existingValid : [...PUBLISH_PLATFORMS]);
+
+  const merged: PublishPlatform[] = [...alreadyPublished];
+  for (const platform of base) {
+    if (!merged.includes(platform)) {
+      merged.push(platform);
+    }
+  }
+  return merged;
+}
+
+function hasR2DeleteConfig(envCfg: WebEnv): boolean {
+  return Boolean(
+    envCfg.r2AccountId &&
+      envCfg.r2AccessKeyId &&
+      envCfg.r2SecretAccessKey &&
+      envCfg.r2BucketName,
+  );
+}
+
+export function createClipActionHandlers(deps?: ClipActionHandlersDeps) {
+  function getEnv(): WebEnv {
+    return deps?.env ?? getWebEnv();
+  }
+
+  function resolveRepository(envCfg: WebEnv): WebRepository | null {
+    if (deps?.repo) {
+      return deps.repo;
+    }
+    if (!envCfg.hasSupabase) {
+      return null;
+    }
+    return createSupabaseWebRepository(envCfg);
+  }
+
+  async function handleApprove(
+    req: NextRequest,
+    context: ClipRouteContext,
+  ): Promise<NextResponse> {
+    const envCfg = getEnv();
+    const repo = resolveRepository(envCfg);
+    if (!repo) {
+      return NextResponse.json(
+        { error: "Supabase belum dikonfigurasi." },
+        { status: 503 },
+      );
+    }
+
+    const params = await context.params;
+    const clipId = typeof params?.id === "string" ? params.id.trim() : "";
+    if (!clipId) {
+      return NextResponse.json(
+        { error: "ID klip wajib diisi." },
+        { status: 400 },
+      );
+    }
+
+    const nowDate = deps?.now ? deps.now() : new Date();
+    const rawBody = await req.text();
+    const parsedBody = parseApprovePayload(rawBody, nowDate);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: 400 });
+    }
+
+    try {
+      const clip = await repo.getClip(clipId);
+      if (!clip) {
+        return NextResponse.json(
+          { error: "Klip tidak ditemukan." },
+          { status: 404 },
+        );
+      }
+
+      if (!ACTIONABLE_CLIP_STATUSES.has(clip.validation_status)) {
+        return NextResponse.json(
+          {
+            error: `Klip dengan status ${clip.validation_status} tidak dapat disetujui atau diterbitkan ulang.`,
+          },
+          { status: 409 },
+        );
+      }
+
+      const finalPlatforms = resolveFinalTargetPlatforms(
+        clip,
+        parsedBody.data.targetPlatforms,
+      );
+
+      const effectiveScheduledAt =
+        "scheduledAt" in parsedBody.data
+          ? (parsedBody.data.scheduledAt ?? null)
+          : clip.scheduled_at;
+      const hasFutureSchedule = Boolean(
+        effectiveScheduledAt && Date.parse(effectiveScheduledAt) > nowDate.getTime(),
+      );
+      const needsImmediateDispatch =
+        !hasFutureSchedule || finalPlatforms.includes("youtube");
+
+      if (
+        needsImmediateDispatch &&
+        (!envCfg.hasGithub ||
+          !envCfg.githubPat ||
+          !envCfg.githubOwner ||
+          !envCfg.githubRepo)
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Integrasi GitHub Actions belum dikonfigurasi (GITHUB_PAT / GITHUB_OWNER / GITHUB_REPO).",
+          },
+          { status: 503 },
+        );
+      }
+
+      const patch: ClipUpdatePatch = {
+        target_platforms: finalPlatforms,
+        validation_status: "PUBLISHING",
+        validated_at: clip.validated_at ?? nowDate.toISOString(),
+      };
+      if ("scheduledAt" in parsedBody.data) {
+        patch.scheduled_at = parsedBody.data.scheduledAt ?? null;
+      }
+      if ("ytTitle" in parsedBody.data) patch.yt_title = parsedBody.data.ytTitle;
+      if ("ytDescription" in parsedBody.data) {
+        patch.yt_description = parsedBody.data.ytDescription;
+      }
+      if ("tiktokCaption" in parsedBody.data) {
+        patch.tiktok_caption = parsedBody.data.tiktokCaption;
+      }
+      if ("igCaption" in parsedBody.data) {
+        patch.ig_caption = parsedBody.data.igCaption;
+      }
+
+      if (!needsImmediateDispatch && effectiveScheduledAt) {
+        const nextResults: Record<string, unknown> = {
+          ...(clip.publish_results ?? {}),
+        };
+        const nowIso = nowDate.toISOString();
+        for (const platform of finalPlatforms) {
+          const existing = nextResults[platform];
+          const existingStatus =
+            existing && typeof existing === "object" && !Array.isArray(existing)
+              ? String((existing as { status?: unknown }).status ?? "").toUpperCase()
+              : "";
+          if (existingStatus !== "PUBLISHED") {
+            nextResults[platform] = {
+              status: "SCHEDULED",
+              external_id: null,
+              url: null,
+              error: null,
+              scheduled_for: effectiveScheduledAt,
+              updated_at: nowIso,
+            };
+          }
+        }
+        patch.publish_results = nextResults;
+
+        const scheduledClip = await repo.updateClip(clipId, patch);
+        return NextResponse.json(
+          {
+            ok: true,
+            message: "Klip dijadwalkan untuk publikasi otomatis oleh worker.",
+            item: scheduledClip,
+          },
+          { status: 200 },
+        );
+      }
+
+      const updatedClip = await repo.updateClip(clipId, patch);
+      const triggerFn =
+        deps?.triggerPublishWorkflow ?? triggerPublishClipWorkflow;
+
+      try {
+        const triggerResult = await triggerFn({
+          clipId,
+          env: envCfg,
+          fetchImpl: deps?.fetchImpl,
+        });
+
+        return NextResponse.json(
+          {
+            ok: true,
+            message: triggerResult.message,
+            item: updatedClip,
+          },
+          { status: 200 },
+        );
+      } catch (triggerErr) {
+        // Rollback validation_status while keeping user's edited copywriting intact
+        try {
+          await repo.updateClip(clipId, {
+            validation_status: clip.validation_status,
+          });
+        } catch {
+          // Best-effort rollback
+        }
+        throw triggerErr;
+      }
+    } catch (err) {
+      if (err instanceof NotFoundError) {
+        return NextResponse.json({ error: err.message }, { status: 404 });
+      }
+      if (err instanceof GithubTriggerConfigError) {
+        return NextResponse.json({ error: err.message }, { status: 503 });
+      }
+      if (err instanceof GithubTriggerApiError) {
+        return NextResponse.json(
+          { error: err.message, upstreamStatus: err.status },
+          { status: 502 },
+        );
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Gagal memproses persetujuan dan publikasi klip.";
+      return NextResponse.json({ error: message }, { status: 500 });
+    }
+  }
+
+  async function handleReject(
+    _req: NextRequest,
+    context: ClipRouteContext,
+  ): Promise<NextResponse> {
+    const envCfg = getEnv();
+    const repo = resolveRepository(envCfg);
+    if (!repo) {
+      return NextResponse.json(
+        { error: "Supabase belum dikonfigurasi." },
+        { status: 503 },
+      );
+    }
+
+    const params = await context.params;
+    const clipId = typeof params?.id === "string" ? params.id.trim() : "";
+    if (!clipId) {
+      return NextResponse.json(
+        { error: "ID klip wajib diisi." },
+        { status: 400 },
+      );
+    }
+
+    try {
+      const clip = await repo.getClip(clipId);
+      if (!clip) {
+        return NextResponse.json(
+          { error: "Klip tidak ditemukan." },
+          { status: 404 },
+        );
+      }
+
+      if (!ACTIONABLE_CLIP_STATUSES.has(clip.validation_status)) {
+        return NextResponse.json(
+          {
+            error: `Klip dengan status ${clip.validation_status} tidak dapat ditolak.`,
+          },
+          { status: 409 },
+        );
+      }
+
+      const r2Key = clip.r2_object_key.trim();
+      if (r2Key.length > 0) {
+        if (!hasR2DeleteConfig(envCfg)) {
+          return NextResponse.json(
+            {
+              error:
+                "Konfigurasi Cloudflare R2 belum lengkap untuk menghapus file video.",
+            },
+            { status: 503 },
+          );
+        }
+
+        const deleteFn = deps?.deleteR2ObjectFn ?? deleteR2Object;
+        try {
+          await deleteFn(r2Key, { env: envCfg });
+        } catch (r2Err) {
+          const detail =
+            r2Err instanceof Error ? r2Err.message : String(r2Err);
+          return NextResponse.json(
+            {
+              error: `Gagal menghapus file video di Cloudflare R2: ${detail}`,
+            },
+            { status: 502 },
+          );
+        }
+      }
+
+      const rejectedClip = await repo.updateClip(clipId, {
+        validation_status: "REJECTED",
+        validated_at: new Date().toISOString(),
+      });
+
+      return NextResponse.json(
+        {
+          ok: true,
+          item: rejectedClip,
+        },
+        { status: 200 },
+      );
+    } catch (err) {
+      if (err instanceof NotFoundError) {
+        return NextResponse.json({ error: err.message }, { status: 404 });
+      }
+      const message =
+        err instanceof Error ? err.message : "Gagal menolak klip.";
+      return NextResponse.json({ error: message }, { status: 500 });
+    }
+  }
+
+  async function handleRetrim(
+    req: NextRequest,
+    context: ClipRouteContext,
+  ): Promise<NextResponse> {
+    const envCfg = getEnv();
+    const repo = resolveRepository(envCfg);
+    if (!repo) {
+      return NextResponse.json(
+        { error: "Supabase belum dikonfigurasi." },
+        { status: 503 },
+      );
+    }
+
+    const params = await context.params;
+    const clipId = typeof params?.id === "string" ? params.id.trim() : "";
+    if (!clipId) {
+      return NextResponse.json(
+        { error: "ID klip wajib diisi." },
+        { status: 400 },
+      );
+    }
+
+    const rawBody = await req.text();
+    const parsedBody = parseRetrimPayload(rawBody);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: 400 });
+    }
+
+    try {
+      const clip = await repo.getClip(clipId);
+      if (!clip) {
+        return NextResponse.json(
+          { error: "Klip tidak ditemukan." },
+          { status: 404 },
+        );
+      }
+
+      if (!ACTIONABLE_CLIP_STATUSES.has(clip.validation_status)) {
+        return NextResponse.json(
+          {
+            error: `Klip dengan status ${clip.validation_status} tidak dapat di-Re-Trim.`,
+          },
+          { status: 409 },
+        );
+      }
+
+      if (
+        !envCfg.hasGithub ||
+        !envCfg.githubPat ||
+        !envCfg.githubOwner ||
+        !envCfg.githubRepo
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Integrasi GitHub Actions belum dikonfigurasi (GITHUB_PAT / GITHUB_OWNER / GITHUB_REPO).",
+          },
+          { status: 503 },
+        );
+      }
+
+      const updatedClip = await repo.updateClip(clipId, {
+        start_time: parsedBody.data.startTime,
+        end_time: parsedBody.data.endTime,
+      });
+
+      const triggerFn =
+        deps?.triggerRerenderWorkflow ?? triggerRerenderClipWorkflow;
+
+      try {
+        const triggerResult = await triggerFn({
+          clipId,
+          env: envCfg,
+          fetchImpl: deps?.fetchImpl,
+        });
+
+        return NextResponse.json(
+          {
+            ok: true,
+            message: triggerResult.message,
+            item: updatedClip,
+          },
+          { status: 200 },
+        );
+      } catch (triggerErr) {
+        try {
+          await repo.updateClip(clipId, {
+            start_time: clip.start_time,
+            end_time: clip.end_time,
+          });
+        } catch {
+          // Best-effort rollback
+        }
+        throw triggerErr;
+      }
+    } catch (err) {
+      if (err instanceof NotFoundError) {
+        return NextResponse.json({ error: err.message }, { status: 404 });
+      }
+      if (err instanceof GithubTriggerConfigError) {
+        return NextResponse.json({ error: err.message }, { status: 503 });
+      }
+      if (err instanceof GithubTriggerApiError) {
+        return NextResponse.json(
+          { error: err.message, upstreamStatus: err.status },
+          { status: 502 },
+        );
+      }
+      const message =
+        err instanceof Error ? err.message : "Gagal memproses Re-Trim klip.";
+      return NextResponse.json({ error: message }, { status: 500 });
+    }
+  }
+
+  return {
+    approve: handleApprove,
+    reject: handleReject,
+    retrim: handleRetrim,
+  };
+}

@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import httpx
+
+from worker.config import Settings
+from worker.publishers.tiktok_api import publish_tiktok_video
+
+
+def _settings(**overrides) -> Settings:
+    base = Settings(
+        gemini_api_key=None,
+        model_stage1="gemini-3.5-flash-lite",
+        model_stage2="gemini-3.8-flash",
+        model_stage3="gemini-4-hydrogen",
+        retry_wait_sec=65,
+        max_retries=3,
+        cookies_path=None,
+        work_dir=Path("./tmp_media"),
+        output_dir=Path("./output_clips"),
+        tiktok_access_token="tt-access-xyz",
+        tiktok_post_mode="inbox",
+        tiktok_privacy_level="SELF_ONLY",
+        tiktok_upload_source="FILE_UPLOAD",
+        tiktok_poll_interval_sec=1,
+        tiktok_poll_timeout_sec=10,
+    )
+    return Settings(**{**base.__dict__, **overrides})
+
+
+def test_publish_tiktok_inbox_file_upload_and_poll(tmp_path: Path) -> None:
+    video_file = tmp_path / "clip.mp4"
+    payload = b"0123456789abcdef"
+    video_file.write_bytes(payload)
+
+    uploaded_chunks: list[tuple[str, bytes]] = []
+    poll_count = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/v2/post/publish/inbox/video/init/"):
+            body = json.loads(request.content.decode("utf-8"))
+            assert body["source_info"]["source"] == "FILE_UPLOAD"
+            assert body["source_info"]["video_size"] == len(payload)
+            assert body["source_info"]["total_chunk_count"] == 1
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "publish_id": "v_inbox_001",
+                        "upload_url": "https://upload.tiktok.example/part1",
+                    },
+                    "error": {"code": "ok", "message": ""},
+                },
+            )
+        if url == "https://upload.tiktok.example/part1" and request.method == "PUT":
+            uploaded_chunks.append((request.headers["Content-Range"], request.content))
+            return httpx.Response(201)
+        if url.endswith("/v2/post/publish/status/fetch/"):
+            poll_count["n"] += 1
+            status = "PROCESSING_UPLOAD" if poll_count["n"] == 1 else "SEND_TO_USER_INBOX"
+            return httpx.Response(
+                200,
+                json={"data": {"status": status}, "error": {"code": "ok"}},
+            )
+        return httpx.Response(404)
+
+    ticks = iter([0.0, 1.0, 2.0])
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        result = publish_tiktok_video(
+            {"tiktok_caption": "Coba tebak ini #fyp"},
+            settings=_settings(),
+            video_path=video_file,
+            http_client=client,
+            sleep_fn=lambda _: None,
+            clock_fn=lambda: next(ticks, 2.0),
+        )
+
+    assert result.platform == "tiktok"
+    assert result.status == "PUBLISHED"
+    assert result.external_id == "v_inbox_001"
+    assert uploaded_chunks == [(f"bytes 0-{len(payload) - 1}/{len(payload)}", payload)]
+
+
+def test_publish_tiktok_direct_pull_from_url_and_failure() -> None:
+    def direct_handler(request: httpx.Request) -> httpx.Response:
+        url = str(request.url)
+        if url.endswith("/v2/post/publish/video/init/"):
+            body = json.loads(request.content.decode("utf-8"))
+            assert body["post_info"]["privacy_level"] == "PUBLIC_TO_EVERYONE"
+            assert body["post_info"]["title"] == "Direct caption"
+            assert body["source_info"] == {
+                "source": "PULL_FROM_URL",
+                "video_url": "https://cdn.example.com/clip.mp4",
+            }
+            return httpx.Response(
+                200,
+                json={"data": {"publish_id": "v_pub_002"}, "error": {"code": "ok"}},
+            )
+        if url.endswith("/v2/post/publish/status/fetch/"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": {"status": "PUBLISH_COMPLETE", "publicaly_available_post_id": ["74123456"]},
+                    "error": {"code": "ok"},
+                },
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(direct_handler)) as client:
+        ok = publish_tiktok_video(
+            {"tiktok_caption": "Direct caption", "video_url": "https://cdn.example.com/clip.mp4"},
+            settings=_settings(
+                tiktok_post_mode="direct",
+                tiktok_privacy_level="PUBLIC_TO_EVERYONE",
+                tiktok_upload_source="PULL_FROM_URL",
+            ),
+            http_client=client,
+            sleep_fn=lambda _: None,
+        )
+
+    assert ok.status == "PUBLISHED"
+    assert ok.external_id == "v_pub_002"
+
+    def fail_handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/init/"):
+            return httpx.Response(
+                200,
+                json={"data": {}, "error": {"code": "access_token_invalid", "message": "Token expired"}},
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(fail_handler)) as client:
+        err = publish_tiktok_video(
+            {"tiktok_caption": "Fail", "video_url": "https://cdn.example.com/clip.mp4"},
+            settings=_settings(tiktok_upload_source="PULL_FROM_URL"),
+            http_client=client,
+        )
+    assert err.status == "FAILED"
+    assert "Token expired" in (err.error or "")

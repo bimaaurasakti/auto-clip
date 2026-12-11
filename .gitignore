@@ -1,0 +1,66 @@
+# Python & Worker
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# Secrets, Media & Runtime Artifacts
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+client_secret*.json
+credentials*.json
+service-account*.json
+*token*.json
+*.sqlite
+*.sqlite3
+*.db
+cookies.txt
+cookies*.txt
+*.cookies.txt
+tmp_media/
+output_clips/
+*.mp4
+*.wav
+*.ass
+*.log
+
+# Next.js / Web Dashboard
+node_modules/
+web/node_modules/
+.next/
+web/.next/
+out/
+web/out/
+.vercel/
+web/.vercel/
+web/.env
+web/.env.*
+!web/.env.example
+*.tsbuildinfo
+web/next-env.d.ts
+next-env.d.ts
+
+# AI Process Artifacts, Local DB & Internal Docs
+supabase/
+.superpowers/
+docs/superpowers/
+PROGRESS.md
+project_blueprint_roadmap_auto_clipper.md
+.taste-skill/
+
+# IDE & OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

@@ -1,0 +1,118 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from worker.media.subtitle import (
+    SubtitleSegment,
+    WordTiming,
+    build_karaoke_ass,
+    extract_clip_audio,
+    format_ass_timestamp,
+    transcribe_to_ass,
+)
+
+
+def test_format_ass_timestamp_formats_centiseconds_and_clamps_negative() -> None:
+    assert format_ass_timestamp(-1.5) == "0:00:00.00"
+    assert format_ass_timestamp(0.0) == "0:00:00.00"
+    assert format_ass_timestamp(65.432) == "0:01:05.43"
+    assert format_ass_timestamp(3661.99) == "1:01:01.99"
+
+
+def test_build_karaoke_ass_generates_kf_tags_and_wraps_lines() -> None:
+    segments = [
+        SubtitleSegment(
+            start=0.5,
+            end=3.2,
+            words=[
+                WordTiming(word="Ini", start=0.5, end=0.9),
+                WordTiming(word="rahasia", start=0.9, end=1.5),
+                WordTiming(word="yang", start=1.5, end=1.8),
+                WordTiming(word="jarang", start=1.8, end=2.3),
+                WordTiming(word="orang", start=2.3, end=2.7),
+                WordTiming(word="tahu", start=2.7, end=3.2),
+            ],
+        )
+    ]
+
+    ass_content = build_karaoke_ass(segments)
+    assert "[Script Info]" in ass_content
+    assert "PlayResX: 1080" in ass_content
+    assert "PlayResY: 1920" in ass_content
+    assert "[V4+ Styles]" in ass_content
+    assert "[Events]" in ass_content
+    assert r"{\kf40}Ini" in ass_content
+    assert r"{\kf60}rahasia" in ass_content
+    # Should split 6 words into multiple Dialogue lines (max 4 words per chunk)
+    dialogue_lines = [line for line in ass_content.splitlines() if line.startswith("Dialogue:")]
+    assert len(dialogue_lines) == 2
+
+
+def test_transcribe_to_ass_writes_file_using_mock_model(tmp_path: Path) -> None:
+    media = tmp_path / "audio.wav"
+    media.write_bytes(b"RIFF")
+    out_ass = tmp_path / "subs" / "clip.ass"
+
+    fake_segment = SimpleNamespace(
+        start=0.2,
+        end=1.4,
+        words=[
+            SimpleNamespace(word="Halo ", start=0.2, end=0.7),
+            SimpleNamespace(word="dunia", start=0.7, end=1.4),
+        ],
+    )
+
+    class FakeModel:
+        def transcribe(self, path: str, **kwargs):
+            assert path == str(media)
+            assert kwargs.get("word_timestamps") is True
+            return [fake_segment], SimpleNamespace(language="id")
+
+    result = transcribe_to_ass(media, out_ass, model_factory=lambda **_: FakeModel())
+    assert result == out_ass
+    assert out_ass.exists()
+    text = out_ass.read_text(encoding="utf-8")
+    assert r"{\kf50}Halo" in text
+    assert r"{\kf70}dunia" in text
+
+
+def test_transcribe_to_ass_returns_none_when_no_words_detected(tmp_path: Path) -> None:
+    media = tmp_path / "silent.wav"
+    media.write_bytes(b"RIFF")
+    out_ass = tmp_path / "silent.ass"
+
+    class SilentModel:
+        def transcribe(self, path: str, **kwargs):
+            return [], SimpleNamespace(language="id")
+
+    result = transcribe_to_ass(media, out_ass, model_factory=lambda **_: SilentModel())
+    assert result is None
+    assert not out_ass.exists()
+
+
+def test_extract_clip_audio_invokes_ffmpeg_with_relative_seek(tmp_path: Path) -> None:
+    src = tmp_path / "seg.mp4"
+    src.write_bytes(b"video")
+    wav = tmp_path / "audio.wav"
+    captured: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        captured.append(cmd)
+        wav.write_bytes(b"RIFF")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    res = extract_clip_audio(
+        src,
+        wav,
+        clip_start_sec=60.0,
+        clip_end_sec=90.0,
+        source_offset_sec=55.0,
+        run_cmd=fake_run,
+    )
+    assert res == wav
+    cmd = captured[0]
+    assert "-ss" in cmd and cmd[cmd.index("-ss") + 1] == "5.000"
+    assert "-t" in cmd and cmd[cmd.index("-t") + 1] == "30.000"
+    assert "-vn" in cmd
+    assert "16000" in cmd
