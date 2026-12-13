@@ -71,7 +71,8 @@ Masuk ke **Settings → Secrets and variables → Actions**:
 - `R2_ACCOUNT_ID`, `R2_ACCESS_KEY_ID`, `R2_SECRET_ACCESS_KEY`, `R2_BUCKET_NAME`, `R2_PUBLIC_URL`
 
 **Secrets (Opsional sesuai fitur):**
-- `YOUTUBE_COOKIES_TXT` — isi file Netscape `cookies.txt` jika `yt-dlp` terkena bot-check di runner GitHub.
+- `YOUTUBE_COOKIES_TXT` — isi file Netscape `cookies.txt` jika `yt-dlp` terkena bot-check di runner GitHub. **Tips agar tidak cepat ter-rotate oleh Google:** ekspor `cookies.txt` dari jendela **Incognito/Private** menggunakan akun YouTube khusus, lalu langsung tutup jendela Incognito tanpa logout.
+- `YT_DLP_PROXY` — URL proxy opsional (mis. `http://user:pass@host:port`) jika IP datacenter GitHub Actions tetap diblokir YouTube.
 - `YT_CLIENT_ID`, `YT_CLIENT_SECRET`, `YT_REFRESH_TOKEN`
 - `IG_USER_ID`, `IG_ACCESS_TOKEN`
 - `TIKTOK_ACCESS_TOKEN`

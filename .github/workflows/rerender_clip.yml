@@ -38,20 +38,26 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-roboto fonts-dejavu-core
 
       - name: Install Python dependencies
-        run: pip install -r worker/requirements.txt
+        run: pip install -r worker/requirements.txt && pip install --upgrade "yt-dlp[default]"
 
       - name: Prepare YouTube cookies (optional)
         env:
           YOUTUBE_COOKIES_TXT: ${{ secrets.YOUTUBE_COOKIES_TXT }}
         run: |
           if [ -n "$YOUTUBE_COOKIES_TXT" ]; then
-            printf '%s' "$YOUTUBE_COOKIES_TXT" > /tmp/yt_cookies.txt
+            printf '%s\n' "$YOUTUBE_COOKIES_TXT" | tr -d '\r' > /tmp/yt_cookies.txt
+            COOKIE_LINES=$(grep -cvE '^(#|$)' /tmp/yt_cookies.txt || true)
+            echo "Prepared /tmp/yt_cookies.txt ($COOKIE_LINES active cookie entries)."
+            if [ "$COOKIE_LINES" -eq 0 ]; then
+              echo "::warning::YOUTUBE_COOKIES_TXT is set but contains no active cookie entries."
+            fi
           fi
 
       - name: Run Rerender Worker (No Gemini AI)
         env:
           INPUT_CLIP_ID: ${{ github.event.inputs.clip_id }}
           YOUTUBE_COOKIES_PATH: /tmp/yt_cookies.txt
+          YT_DLP_PROXY: ${{ secrets.YT_DLP_PROXY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
           R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}

@@ -1,10 +1,12 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any, Callable
 from urllib.parse import parse_qs, urlparse
 
 from worker.ai_pipeline.schemas import ChapterItem, VideoInputContext
@@ -66,10 +68,66 @@ def _is_bot_block(stderr: str) -> bool:
     return "SIGN IN TO CONFIRM" in upper or "NOT A BOT" in upper or "HTTP ERROR 429" in upper
 
 
+def _is_cookies_invalid(stderr: str) -> bool:
+    upper = stderr.upper()
+    return "COOKIES ARE NO LONGER VALID" in upper or "ROTATED IN THE BROWSER" in upper
+
+
 def _cookie_args(cookies_path: Path | None) -> list[str]:
     if cookies_path and cookies_path.exists():
         return ["--cookies", str(cookies_path)]
     return []
+
+
+def _proxy_args(proxy_url: str | None) -> list[str]:
+    resolved = (proxy_url if proxy_url is not None else os.getenv("YT_DLP_PROXY", "")).strip()
+    if resolved:
+        return ["--proxy", resolved]
+    return []
+
+
+def _build_bot_block_message(stderr: str, *, cookies_used: bool, cookies_invalid: bool) -> str:
+    base = stderr.strip()
+    if cookies_invalid:
+        return (
+            "YouTube cookies in YOUTUBE_COOKIES_TXT are invalid or rotated, and fallback retry "
+            "without cookies was blocked by YouTube anti-bot verification. "
+            "Refresh YOUTUBE_COOKIES_TXT using an Incognito browser window (close without logging out) "
+            "or configure YT_DLP_PROXY.\n"
+            f"Original yt-dlp stderr:\n{base}"
+        )
+    if not cookies_used:
+        return (
+            "YouTube blocked unauthenticated yt-dlp access from this runner IP. "
+            "Configure YOUTUBE_COOKIES_TXT (exported from an Incognito window) or YT_DLP_PROXY.\n"
+            f"Original yt-dlp stderr:\n{base}"
+        )
+    return base
+
+
+def _run_yt_dlp_with_cookie_fallback(
+    build_cmd: Callable[[list[str], list[str]], list[str]],
+    *,
+    cookies_path: Path | None,
+    proxy_url: str | None,
+    run_cmd: Callable[..., Any],
+) -> tuple[Any, bool, bool]:
+    """Run yt-dlp and retry once without cookies if YouTube reports rotated/invalid cookies."""
+    cookie_args = _cookie_args(cookies_path)
+    proxy_args = _proxy_args(proxy_url)
+    res = run_cmd(build_cmd(cookie_args, proxy_args), capture_output=True, text=True, check=False)
+
+    cookies_used = bool(cookie_args)
+    cookies_invalid = cookies_used and _is_cookies_invalid(res.stderr or "")
+    if res.returncode != 0 and cookies_invalid:
+        print(
+            "[downloader] Warning: YouTube cookies are invalid or rotated; retrying without --cookies.",
+            file=sys.stderr,
+        )
+        retry_extra = [*proxy_args, "--extractor-args", "youtube:player_client=android_vr,web"]
+        res = run_cmd(build_cmd([], retry_extra), capture_output=True, text=True, check=False)
+
+    return res, cookies_used, cookies_invalid
 
 
 def fetch_video_context(
@@ -77,24 +135,39 @@ def fetch_video_context(
     *,
     cookies_path: Path | None = None,
     work_dir: Path = Path("./tmp_media"),
+    proxy_url: str | None = None,
     run_cmd=subprocess.run,
 ) -> VideoInputContext:
     """Fetch video metadata and optional VTT transcript via yt-dlp without downloading video."""
     work_dir.mkdir(parents=True, exist_ok=True)
     video_id = extract_youtube_video_id(youtube_url)
 
-    meta_cmd = [
-        sys.executable, "-m", "yt_dlp",
-        "--dump-json",
-        "--no-playlist",
-        "--skip-download",
-        *_cookie_args(cookies_path),
-        youtube_url,
-    ]
-    res = run_cmd(meta_cmd, capture_output=True, text=True, check=False)
+    def build_meta_cmd(c_args: list[str], extra_args: list[str]) -> list[str]:
+        return [
+            sys.executable, "-m", "yt_dlp",
+            "--dump-json",
+            "--no-playlist",
+            "--skip-download",
+            *c_args,
+            *extra_args,
+            youtube_url,
+        ]
+
+    res, cookies_used, cookies_invalid = _run_yt_dlp_with_cookie_fallback(
+        build_meta_cmd,
+        cookies_path=cookies_path,
+        proxy_url=proxy_url,
+        run_cmd=run_cmd,
+    )
     if res.returncode != 0:
         if _is_bot_block(res.stderr):
-            raise BotBlockError(res.stderr.strip())
+            raise BotBlockError(
+                _build_bot_block_message(
+                    res.stderr,
+                    cookies_used=cookies_used,
+                    cookies_invalid=cookies_invalid,
+                )
+            )
         raise DownloadError(f"yt-dlp metadata failed: {res.stderr.strip()}")
 
     info = json.loads(res.stdout.splitlines()[0])
@@ -110,6 +183,7 @@ def fetch_video_context(
 
     # Best-effort subtitle fetch (id, en)
     sub_prefix = work_dir / f"{video_id}_sub"
+    sub_cookie_args = [] if cookies_invalid else _cookie_args(cookies_path)
     sub_cmd = [
         sys.executable, "-m", "yt_dlp",
         "--skip-download",
@@ -118,7 +192,8 @@ def fetch_video_context(
         "--sub-langs", "id,en",
         "--sub-format", "vtt",
         "-o", str(sub_prefix),
-        *_cookie_args(cookies_path),
+        *sub_cookie_args,
+        *_proxy_args(proxy_url),
         youtube_url,
     ]
     run_cmd(sub_cmd, capture_output=True, text=True, check=False)
@@ -150,6 +225,7 @@ def download_clip_segment(
     *,
     padding_sec: float = 5.0,
     cookies_path: Path | None = None,
+    proxy_url: str | None = None,
     run_cmd=subprocess.run,
 ) -> tuple[Path, float, float]:
     """Download segment [start-pad, end+pad] via yt-dlp, falling back to full video if needed."""
@@ -161,40 +237,69 @@ def download_clip_segment(
     seg_template = str(output_dir / f"{video_id}_seg_{int(buf_start)}_{int(buf_end)}.%(ext)s")
     fmt = "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/b[height<=1080][ext=mp4]/b[height<=1080]"
 
-    seg_cmd = [
-        sys.executable, "-m", "yt_dlp",
-        "--no-playlist",
-        "-f", fmt,
-        "--merge-output-format", "mp4",
-        "--download-sections", f"*{buf_start}-{buf_end}",
-        "--force-keyframes-at-cuts",
-        "-o", seg_template,
-        *_cookie_args(cookies_path),
-        youtube_url,
-    ]
-    res = run_cmd(seg_cmd, capture_output=True, text=True, check=False)
+    def build_seg_cmd(c_args: list[str], extra_args: list[str]) -> list[str]:
+        return [
+            sys.executable, "-m", "yt_dlp",
+            "--no-playlist",
+            "-f", fmt,
+            "--merge-output-format", "mp4",
+            "--download-sections", f"*{buf_start}-{buf_end}",
+            "--force-keyframes-at-cuts",
+            "-o", seg_template,
+            *c_args,
+            *extra_args,
+            youtube_url,
+        ]
+
+    res, cookies_used, cookies_invalid = _run_yt_dlp_with_cookie_fallback(
+        build_seg_cmd,
+        cookies_path=cookies_path,
+        proxy_url=proxy_url,
+        run_cmd=run_cmd,
+    )
     if res.returncode == 0:
         matches = list(output_dir.glob(f"{video_id}_seg_{int(buf_start)}_{int(buf_end)}.*"))
         if matches:
             return matches[0], buf_start, buf_end
     elif _is_bot_block(res.stderr):
-        raise BotBlockError(res.stderr.strip())
+        raise BotBlockError(
+            _build_bot_block_message(
+                res.stderr,
+                cookies_used=cookies_used,
+                cookies_invalid=cookies_invalid,
+            )
+        )
 
     # Fallback: full video <=1080p
     full_template = str(output_dir / f"{video_id}_full.%(ext)s")
-    full_cmd = [
-        sys.executable, "-m", "yt_dlp",
-        "--no-playlist",
-        "-f", fmt,
-        "--merge-output-format", "mp4",
-        "-o", full_template,
-        *_cookie_args(cookies_path),
-        youtube_url,
-    ]
-    res_full = run_cmd(full_cmd, capture_output=True, text=True, check=False)
+
+    def build_full_cmd(c_args: list[str], extra_args: list[str]) -> list[str]:
+        return [
+            sys.executable, "-m", "yt_dlp",
+            "--no-playlist",
+            "-f", fmt,
+            "--merge-output-format", "mp4",
+            "-o", full_template,
+            *c_args,
+            *extra_args,
+            youtube_url,
+        ]
+
+    res_full, full_cookies_used, full_cookies_invalid = _run_yt_dlp_with_cookie_fallback(
+        build_full_cmd,
+        cookies_path=None if cookies_invalid else cookies_path,
+        proxy_url=proxy_url,
+        run_cmd=run_cmd,
+    )
     if res_full.returncode != 0:
         if _is_bot_block(res_full.stderr):
-            raise BotBlockError(res_full.stderr.strip())
+            raise BotBlockError(
+                _build_bot_block_message(
+                    res_full.stderr,
+                    cookies_used=cookies_used or full_cookies_used,
+                    cookies_invalid=cookies_invalid or full_cookies_invalid,
+                )
+            )
         raise DownloadError(f"yt-dlp download failed: {res_full.stderr.strip()}")
 
     matches = list(output_dir.glob(f"{video_id}_full.*"))

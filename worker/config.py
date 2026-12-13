@@ -19,6 +19,7 @@ class Settings:
     cookies_path: Path | None
     work_dir: Path
     output_dir: Path
+    yt_dlp_proxy: str | None = None
     supabase_url: str | None = None
     supabase_service_role_key: str | None = None
     r2_account_id: str | None = None
@@ -143,6 +144,7 @@ def load_settings(require_gemini_key: bool = True, require_cloud: bool = False) 
         retry_wait_sec=max(65, int(_env_or_default("GEMINI_RETRY_WAIT_SEC", "65"))),
         max_retries=max(1, int(_env_or_default("GEMINI_MAX_RETRIES", "3"))),
         cookies_path=cookies_path,
+        yt_dlp_proxy=_optional_env("YT_DLP_PROXY"),
         work_dir=Path(_env_or_default("WORK_DIR", "./tmp_media")),
         output_dir=Path(_env_or_default("OUTPUT_DIR", "./output_clips")),
         supabase_url=_optional_env("SUPABASE_URL", strip_trailing_slash=True),

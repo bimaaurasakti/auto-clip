@@ -64,8 +64,17 @@ def test_load_settings_treats_blank_env_strings_as_unset(monkeypatch: pytest.Mon
     assert settings.retry_wait_sec == 65
     assert settings.max_retries == 3
     assert settings.cookies_path is None
+    assert settings.yt_dlp_proxy is None
     assert settings.work_dir == Path("./tmp_media")
     assert settings.output_dir == Path("./output_clips")
+
+
+def test_load_settings_reads_yt_dlp_proxy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("YT_DLP_PROXY", "http://user:pass@proxy.example.com:8080")
+
+    settings = load_settings(require_gemini_key=False)
+
+    assert settings.yt_dlp_proxy == "http://user:pass@proxy.example.com:8080"
 
 
 def test_load_settings_clamps_retry_wait_and_max_retries(monkeypatch: pytest.MonkeyPatch) -> None:
