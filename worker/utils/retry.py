@@ -13,16 +13,20 @@ class RateLimitExhaustedError(RuntimeError):
     """Raised when Gemini API 429 retries are exhausted."""
 
 
+_TRANSIENT_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+
+
 def is_rate_limit_error(exc: BaseException) -> bool:
-    """Return True if an exception represents an HTTP 429 / quota exhaustion error."""
+    """Return True if an exception represents an HTTP 429 or transient 5xx error."""
     code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
-    if code == 429:
+    if code in _TRANSIENT_STATUS_CODES:
         return True
     msg = str(exc).upper()
     return (
-        re.search(r"\b429\b", msg) is not None
+        re.search(r"\b(429|500|502|503|504)\b", msg) is not None
         or "RESOURCE_EXHAUSTED" in msg
         or "RATE_LIMIT" in msg
+        or "UNAVAILABLE" in msg
     )
 
 

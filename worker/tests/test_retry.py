@@ -65,3 +65,38 @@ def test_call_with_retry_raises_rate_limit_exhausted() -> None:
         call_with_retry(always_limited, max_retries=2, base_wait_sec=65, sleep_fn=sleep_calls.append)
 
     assert len(sleep_calls) == 2
+
+
+def test_call_with_retry_retries_503_unavailable_and_succeeds() -> None:
+    attempts = {"count": 0}
+    sleep_calls: list[float] = []
+
+    def flaky_503() -> str:
+        attempts["count"] += 1
+        if attempts["count"] < 2:
+            raise FakeAPIError(503, "503 UNAVAILABLE. high demand")
+        return "recovered"
+
+    result = call_with_retry(
+        flaky_503,
+        max_retries=3,
+        base_wait_sec=65,
+        sleep_fn=sleep_calls.append,
+    )
+
+    assert result == "recovered"
+    assert attempts["count"] == 2
+    assert len(sleep_calls) == 1
+    assert sleep_calls[0] >= 65.0
+
+
+def test_call_with_retry_raises_rate_limit_exhausted_on_persistent_503() -> None:
+    sleep_calls: list[float] = []
+
+    def always_unavailable() -> str:
+        raise RuntimeError("503 UNAVAILABLE: This model is currently experiencing high demand.")
+
+    with pytest.raises(RateLimitExhaustedError):
+        call_with_retry(always_unavailable, max_retries=2, base_wait_sec=65, sleep_fn=sleep_calls.append)
+
+    assert len(sleep_calls) == 2
