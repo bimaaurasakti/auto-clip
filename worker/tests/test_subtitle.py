@@ -7,6 +7,7 @@ from worker.media.subtitle import (
     SubtitleSegment,
     WordTiming,
     build_karaoke_ass,
+    build_viral_single_word_ass,
     extract_clip_audio,
     format_ass_timestamp,
     transcribe_to_ass,
@@ -116,3 +117,59 @@ def test_extract_clip_audio_invokes_ffmpeg_with_relative_seek(tmp_path: Path) ->
     assert "-t" in cmd and cmd[cmd.index("-t") + 1] == "30.000"
     assert "-vn" in cmd
     assert "16000" in cmd
+
+
+def test_build_viral_single_word_ass_renders_one_uppercase_centered_word_per_event() -> None:
+    segments = [
+        SubtitleSegment(
+            start=0.0,
+            end=1.2,
+            words=[
+                WordTiming(word="Lu", start=0.0, end=0.5),
+                WordTiming(word="tukang", start=0.4, end=0.8),
+                WordTiming(word="bohong", start=0.8, end=1.2),
+            ],
+        )
+    ]
+
+    ass = build_viral_single_word_ass(segments)
+    assert "Style: ViralWord,Roboto,88,&H00FFFFFF,&H00FFFFFF" in ass
+    assert ",1,1.5,5,5,80,80,0,1" in ass
+    dialogues = [line for line in ass.splitlines() if line.startswith("Dialogue:")]
+    assert len(dialogues) == 3
+    assert r"{\fscx92\fscy92\t(0,80,\fscx100\fscy100)}LU" in dialogues[0]
+    # Clamped end timestamp prevents overlap with next word at 0.40s
+    assert "0:00:00.00,0:00:00.40," in dialogues[0]
+    assert "TUKANG" in dialogues[1]
+    assert "BOHONG" in dialogues[2]
+
+
+def test_transcribe_to_ass_supports_viral_style(tmp_path: Path) -> None:
+    media = tmp_path / "audio.wav"
+    media.write_bytes(b"RIFF")
+    out_ass = tmp_path / "viral.ass"
+
+    fake_segment = SimpleNamespace(
+        start=0.0,
+        end=0.8,
+        words=[
+            SimpleNamespace(word="mulai", start=0.0, end=0.4),
+            SimpleNamespace(word="sekarang", start=0.4, end=0.8),
+        ],
+    )
+
+    class FakeModel:
+        def transcribe(self, path: str, **kwargs):
+            return [fake_segment], SimpleNamespace(language="id")
+
+    result = transcribe_to_ass(
+        media,
+        out_ass,
+        style="viral",
+        model_factory=lambda **_: FakeModel(),
+    )
+    assert result == out_ass
+    text = out_ass.read_text(encoding="utf-8")
+    assert "ViralWord" in text
+    assert "MULAI" in text
+    assert "SEKARANG" in text

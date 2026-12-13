@@ -233,3 +233,21 @@ def test_load_settings_subfase4b_defaults_overrides_and_clamping(monkeypatch: py
     fallback = load_settings(require_gemini_key=False)
     assert fallback.scheduler_prime_hours == (12, 18, 20)
     assert fallback.few_shot_top_clips_limit == 0
+
+
+def test_load_settings_viral_playbook_defaults_and_overrides(monkeypatch: pytest.MonkeyPatch) -> None:
+    for key in ("SUBTITLE_STYLE", "ENABLE_HOOK_BANNER", "ENABLE_CAMERA_ZOOM"):
+        monkeypatch.delenv(key, raising=False)
+
+    defaults = load_settings(require_gemini_key=False)
+    assert defaults.subtitle_style == "viral"
+    assert defaults.enable_hook_banner is False
+    assert defaults.enable_camera_zoom is True
+
+    monkeypatch.setenv("SUBTITLE_STYLE", "karaoke")
+    monkeypatch.setenv("ENABLE_HOOK_BANNER", "true")
+    monkeypatch.setenv("ENABLE_CAMERA_ZOOM", "false")
+    custom = load_settings(require_gemini_key=False)
+    assert custom.subtitle_style == "karaoke"
+    assert custom.enable_hook_banner is True
+    assert custom.enable_camera_zoom is False

@@ -496,3 +496,64 @@ class SupabaseRepository:
             return list(resp.data or [])
 
         return self._run("get_top_performing_clips", _query)
+
+    def get_negative_feedback_clips(
+        self,
+        *,
+        limit: int = 3,
+        min_age_days: int = 7,
+        exclude_ids: Sequence[str] | None = None,
+        now: datetime | None = None,
+    ) -> list[dict[str, Any]]:
+        """Fetch recent REJECTED clips and settled low-view PUBLISHED clips as Stage 3 anti-examples."""
+        safe_limit = max(1, min(10, int(limit)))
+        excluded = {str(cid) for cid in (exclude_ids or ()) if cid}
+        cutoff_iso = (_utc_now(now) - timedelta(days=max(1, int(min_age_days)))).isoformat()
+
+        def _query() -> list[dict[str, Any]]:
+            rejected_resp = (
+                self._client.table("clips")
+                .select("*")
+                .eq("validation_status", "REJECTED")
+                .order("created_at", desc=True)
+                .limit(safe_limit)
+                .execute()
+            )
+            low_pub_resp = (
+                self._client.table("clips")
+                .select("*")
+                .eq("validation_status", "PUBLISHED")
+                .lte("created_at", cutoff_iso)
+                .order("views_count", desc=False)
+                .limit(safe_limit * 2)
+                .execute()
+            )
+
+            combined: list[dict[str, Any]] = []
+            seen: set[str] = set(excluded)
+
+            for row in rejected_resp.data or []:
+                rid = str(row.get("id") or "")
+                if rid and rid in seen:
+                    continue
+                if rid:
+                    seen.add(rid)
+                combined.append(row)
+                if len(combined) >= safe_limit:
+                    return combined
+
+            for row in low_pub_resp.data or []:
+                if not row.get("last_synced_at"):
+                    continue
+                rid = str(row.get("id") or "")
+                if rid and rid in seen:
+                    continue
+                if rid:
+                    seen.add(rid)
+                combined.append(row)
+                if len(combined) >= safe_limit:
+                    break
+
+            return combined
+
+        return self._run("get_negative_feedback_clips", _query)

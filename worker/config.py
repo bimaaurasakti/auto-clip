@@ -42,9 +42,12 @@ class Settings:
     tiktok_poll_interval_sec: int = 5
     tiktok_poll_timeout_sec: int = 180
     enable_subtitles: bool = True
+    subtitle_style: str = "viral"
     whisper_model_size: str = "small"
     whisper_device: str = "cpu"
     whisper_compute_type: str = "int8"
+    enable_hook_banner: bool = False
+    enable_camera_zoom: bool = True
     watermark_text: str | None = "@AutoClip"
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
@@ -165,9 +168,12 @@ def load_settings(require_gemini_key: bool = True, require_cloud: bool = False) 
         tiktok_poll_interval_sec=max(1, int(_env_or_default("TIKTOK_POLL_INTERVAL_SEC", "5"))),
         tiktok_poll_timeout_sec=max(5, int(_env_or_default("TIKTOK_POLL_TIMEOUT_SEC", "180"))),
         enable_subtitles=_env_or_default("ENABLE_SUBTITLES", "true").lower() in {"1", "true", "yes", "on"},
+        subtitle_style=_env_or_default("SUBTITLE_STYLE", "viral").lower(),
         whisper_model_size=_env_or_default("WHISPER_MODEL_SIZE", "small"),
         whisper_device=_env_or_default("WHISPER_DEVICE", "cpu"),
         whisper_compute_type=_env_or_default("WHISPER_COMPUTE_TYPE", "int8"),
+        enable_hook_banner=_env_or_default("ENABLE_HOOK_BANNER", "false").lower() in {"1", "true", "yes", "on"},
+        enable_camera_zoom=_env_or_default("ENABLE_CAMERA_ZOOM", "true").lower() in {"1", "true", "yes", "on"},
         watermark_text=_optional_env("WATERMARK_TEXT") if os.getenv("WATERMARK_TEXT") is not None else "@AutoClip",
         telegram_bot_token=_optional_env("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=_optional_env("TELEGRAM_CHAT_ID"),

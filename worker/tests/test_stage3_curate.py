@@ -10,7 +10,9 @@ from worker.ai_pipeline.schemas import (
 from worker.ai_pipeline.stage3_curate import (
     build_stage3_prompt,
     build_stage3_system_instruction,
+    derive_dynamic_duration_window,
     format_few_shot_examples,
+    format_negative_examples,
     run_stage3_curate,
 )
 
@@ -187,3 +189,69 @@ def test_stage3_retries_on_rate_limit() -> None:
     assert len(sleeps) == 1
     assert sleeps[0] >= 65.0
     assert result.data.clips[0].rank == 1
+
+
+def test_stage3_prompts_embed_viral_playbook_and_fyp_safe_rules() -> None:
+    stage1, stage2, _ = _sample_inputs()
+    sys_inst = build_stage3_system_instruction(None)
+    prompt = build_stage3_prompt(stage1, stage2, few_shot_examples=None)
+
+    for text in (sys_inst, prompt):
+        assert "22-35s" in text
+        assert "FYP-Safe" in text
+        assert "personal call-out" in text
+
+
+def test_stage3_self_learning_v2_dynamic_duration_and_negative_anti_examples() -> None:
+    # Cold-start (< 2 durations) returns None
+    assert derive_dynamic_duration_window([{"duration_sec": 30.0}]) is None
+
+    winners = format_few_shot_examples(
+        [
+            {"hook_text": "Win 1", "start_time": 0.0, "end_time": 40.0, "views_count": 50000},
+            {"hook_text": "Win 2", "start_time": 10.0, "end_time": 54.0, "views_count": 40000},
+        ]
+    )
+    window = derive_dynamic_duration_window(winners)
+    assert window == (36, 50, 42.0)
+
+    negatives = format_negative_examples(
+        [
+            {
+                "validation_status": "REJECTED",
+                "hook_text": "Hook terlalu klise",
+                "start_time": 0.0,
+                "end_time": 25.0,
+                "views_count": 0,
+            },
+            {
+                "validation_status": "PUBLISHED",
+                "hook_text": "Rumus kering 4 persen",
+                "start_time": 0.0,
+                "end_time": 16.0,
+                "views_count": 446,
+            },
+        ]
+    )
+    assert negatives[0]["signal"] == "REJECTED_BY_ADMIN"
+    assert negatives[1]["signal"] == "LOW_VIEWS_PUBLISHED"
+
+    sys_inst = build_stage3_system_instruction(winners, negative_examples=negatives)
+    assert "Adaptive Winning Duration" in sys_inst
+    assert "36-50s" in sys_inst
+    assert "Negative Anti-Examples (Avoid These Patterns)" in sys_inst
+    assert "Hook terlalu klise" in sys_inst
+    assert "Rumus kering 4 persen" in sys_inst
+
+    stage1, stage2, expected = _sample_inputs()
+    fake_models = FakeModels(expected)
+    run_stage3_curate(
+        SimpleNamespace(models=fake_models),
+        stage1,
+        stage2,
+        few_shot_examples=winners,
+        negative_examples=negatives,
+    )
+    sent_sys = fake_models.calls[0]["config"].system_instruction or ""
+    assert "Negative Anti-Examples" in sent_sys
+    assert "36-50s" in sent_sys

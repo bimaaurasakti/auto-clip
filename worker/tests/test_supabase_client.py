@@ -390,3 +390,59 @@ def test_scheduler_and_analytics_repository_queries() -> None:
     assert updated["likes_count"] == 40
     assert updated["comments_count"] == 7
     assert updated["last_synced_at"] == now.isoformat()
+
+
+def test_get_negative_feedback_clips_combines_rejected_and_settled_low_views() -> None:
+    fake = FakeSupabaseClient()
+    now = datetime(2026, 12, 13, 12, 0, tzinfo=timezone.utc)
+    fake.tables["clips"] = [
+        {
+            "id": "c-rej-1",
+            "validation_status": "REJECTED",
+            "hook_text": "Hook ditolak admin",
+            "views_count": 0,
+            "created_at": "2026-12-12T10:00:00+00:00",
+            "last_synced_at": None,
+        },
+        {
+            "id": "c-pub-young",
+            "validation_status": "PUBLISHED",
+            "hook_text": "Baru upload 1 hari lalu",
+            "views_count": 50,
+            "created_at": "2026-12-12T10:00:00+00:00",
+            "last_synced_at": "2026-12-12T12:00:00+00:00",
+        },
+        {
+            "id": "c-pub-unsynced",
+            "validation_status": "PUBLISHED",
+            "hook_text": "Belum sync analytics",
+            "views_count": 0,
+            "created_at": "2026-12-01T10:00:00+00:00",
+            "last_synced_at": None,
+        },
+        {
+            "id": "c-pub-low",
+            "validation_status": "PUBLISHED",
+            "hook_text": "Klise sepi views",
+            "views_count": 420,
+            "created_at": "2026-12-01T10:00:00+00:00",
+            "last_synced_at": "2026-12-10T10:00:00+00:00",
+        },
+        {
+            "id": "c-pub-top",
+            "validation_status": "PUBLISHED",
+            "hook_text": "Top viral clip",
+            "views_count": 90000,
+            "created_at": "2026-12-01T10:00:00+00:00",
+            "last_synced_at": "2026-12-10T10:00:00+00:00",
+        },
+    ]
+    repo = SupabaseRepository(fake)
+
+    neg = repo.get_negative_feedback_clips(
+        limit=3,
+        min_age_days=7,
+        exclude_ids=["c-pub-top"],
+        now=now,
+    )
+    assert [c["id"] for c in neg] == ["c-rej-1", "c-pub-low"]

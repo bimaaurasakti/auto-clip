@@ -11,7 +11,11 @@ from google import genai
 from worker.ai_pipeline.schemas import CuratedClip, StageResult, VideoInputContext
 from worker.ai_pipeline.stage1_classify import run_stage1_classify
 from worker.ai_pipeline.stage2_scan import run_stage2_scan
-from worker.ai_pipeline.stage3_curate import format_few_shot_examples, run_stage3_curate
+from worker.ai_pipeline.stage3_curate import (
+    format_few_shot_examples,
+    format_negative_examples,
+    run_stage3_curate,
+)
 from worker.config import Settings, load_settings
 from worker.media.cutter import cut_and_crop_clip
 from worker.media.downloader import (
@@ -42,6 +46,7 @@ def _run_pipeline_and_render(
     cut_fn=cut_and_crop_clip,
     face_track_fn=analyze_clip_framing_best_effort,
     few_shot_examples: list[dict[str, Any]] | None = None,
+    negative_examples: list[dict[str, Any]] | None = None,
 ) -> tuple[VideoInputContext, list[tuple[CuratedClip, Path]], list[str]]:
     """Run metadata fetch, 3-stage Gemini AI pipeline, and per-clip FFmpeg rendering."""
     settings.work_dir.mkdir(parents=True, exist_ok=True)
@@ -78,6 +83,8 @@ def _run_pipeline_and_render(
     }
     if few_shot_examples:
         s3_kwargs["few_shot_examples"] = few_shot_examples
+    if negative_examples:
+        s3_kwargs["negative_examples"] = negative_examples
     s3 = stage3_fn(
         genai_client,
         s1.data,
@@ -113,6 +120,7 @@ def _run_pipeline_and_render(
                 model_size=getattr(settings, "whisper_model_size", "small"),
                 device=getattr(settings, "whisper_device", "cpu"),
                 compute_type=getattr(settings, "whisper_compute_type", "int8"),
+                style=getattr(settings, "subtitle_style", "viral"),
             )
             framing_plan = face_track_fn(
                 src_path,
@@ -128,6 +136,8 @@ def _run_pipeline_and_render(
                 "clip_end_sec": clip.end_time,
                 "source_offset_sec": offset_start,
                 "hook_text": clip.hook_text,
+                "enable_hook_banner": getattr(settings, "enable_hook_banner", False),
+                "enable_camera_zoom": getattr(settings, "enable_camera_zoom", True),
                 "watermark_text": getattr(settings, "watermark_text", None),
                 "ass_path": ass_path,
             }
@@ -244,14 +254,25 @@ def run_cloud_clipper(
     video_out_dir: Path | None = None
 
     few_shot_examples: list[dict[str, Any]] | None = None
+    top_clip_ids: list[str] = []
     top_limit = getattr(settings, "few_shot_top_clips_limit", 5)
     if top_limit > 0 and hasattr(sb_repo, "get_top_performing_clips"):
         try:
             top_clips = sb_repo.get_top_performing_clips(limit=top_limit)
+            top_clip_ids = [str(c["id"]) for c in top_clips if c.get("id")]
             formatted_examples = format_few_shot_examples(top_clips, max_examples=top_limit)
             few_shot_examples = formatted_examples or None
         except Exception:  # noqa: BLE001
             few_shot_examples = None
+
+    negative_examples: list[dict[str, Any]] | None = None
+    if top_limit > 0 and hasattr(sb_repo, "get_negative_feedback_clips"):
+        try:
+            neg_clips = sb_repo.get_negative_feedback_clips(limit=3, exclude_ids=top_clip_ids)
+            formatted_neg = format_negative_examples(neg_clips, max_examples=3)
+            negative_examples = formatted_neg or None
+        except Exception:  # noqa: BLE001
+            negative_examples = None
 
     try:
         ctx, rendered_items, errors = _run_pipeline_and_render(
@@ -267,6 +288,7 @@ def run_cloud_clipper(
             cut_fn=cut_fn,
             face_track_fn=face_track_fn,
             few_shot_examples=few_shot_examples,
+            negative_examples=negative_examples,
         )
         video_out_dir = settings.output_dir / ctx.youtube_video_id
 

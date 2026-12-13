@@ -4,7 +4,9 @@ import pytest
 
 from worker.media.cutter import (
     MediaRenderError,
+    build_fade_filter,
     build_hook_banner_filter,
+    build_push_in_zoom_filter,
     build_render_filter_chain,
     build_vertical_crop_filter,
     build_watermark_filter,
@@ -188,3 +190,58 @@ def test_cut_and_crop_clip_supports_single_speaker_and_split_screen_framing(tmp_
     assert "Debat Panas!" in fc
     assert "[vout]" in split_cmd
     assert "0:a?" in split_cmd
+
+
+def test_build_hook_banner_filter_avoids_literal_newlines_for_multiline_text() -> None:
+    banner = build_hook_banner_filter(
+        "Dari Bangun Tidur Sampai Tidur Lagi, Semua Produknya Ada Sahamnya!",
+        duration_sec=4.0,
+    )
+    assert banner is not None
+    assert "\n" not in banner
+    assert banner.count("drawtext=") == 3
+    assert "y=160:" in banner
+    assert "y=228:" in banner
+    assert "y=296:" in banner
+
+
+def test_push_in_zoom_fade_and_minimalist_mode_in_cut_and_crop_clip(tmp_path: Path) -> None:
+    zoom_f = build_push_in_zoom_filter(27.0)
+    assert zoom_f is not None
+    assert "zoompan=" in zoom_f
+    assert "fps=30" in zoom_f
+    assert "1080x1920" in zoom_f
+
+    fade_f = build_fade_filter(27.0)
+    assert fade_f is not None
+    assert "fade=t=in:st=0:d=0.45" in fade_f
+    assert "fade=t=out:st=26.45:d=0.55" in fade_f
+
+    src = tmp_path / "source.mp4"
+    src.write_bytes(b"video")
+    out = tmp_path / "minimal.mp4"
+    captured: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        captured.append(cmd)
+        out.write_bytes(b"rendered")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    cut_and_crop_clip(
+        src,
+        out,
+        clip_start_sec=0.0,
+        clip_end_sec=27.0,
+        hook_text="Should stay hidden in minimalist mode",
+        enable_hook_banner=False,
+        enable_camera_zoom=True,
+        enable_fade=True,
+        run_cmd=fake_run,
+    )
+    cmd = captured[0]
+    vf = cmd[cmd.index("-vf") + 1]
+    assert "Should stay hidden" not in vf
+    assert "zoompan=" in vf
+    assert "fade=t=in" in vf
+    assert "fade=t=out" in vf
+    assert "-af" in cmd and "aresample=async=1" in cmd

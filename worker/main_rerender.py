@@ -74,6 +74,7 @@ def run_rerender_clip(
             model_size=getattr(settings, "whisper_model_size", "small"),
             device=getattr(settings, "whisper_device", "cpu"),
             compute_type=getattr(settings, "whisper_compute_type", "int8"),
+            style=getattr(settings, "subtitle_style", "viral"),
             subtitle_fn=subtitle_fn,
         )
         framing_plan = face_track_fn(
@@ -90,6 +91,8 @@ def run_rerender_clip(
             "clip_end_sec": end_time,
             "source_offset_sec": offset_start,
             "hook_text": hook_text,
+            "enable_hook_banner": getattr(settings, "enable_hook_banner", False),
+            "enable_camera_zoom": getattr(settings, "enable_camera_zoom", True),
             "watermark_text": getattr(settings, "watermark_text", None),
             "ass_path": ass_path,
         }

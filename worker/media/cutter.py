@@ -55,20 +55,74 @@ def build_hook_banner_filter(
     *,
     duration_sec: float = 4.0,
 ) -> str | None:
-    """Build an FFmpeg drawtext filter for the opening 3-5 second hook banner."""
+    """Build newline-safe FFmpeg drawtext filters for the opening hook banner.
+
+    Renders one drawtext filter per wrapped line (never embedding literal '\\n')
+    to avoid FFmpeg 6.1+ / HarfBuzz rendering U+000A as tofu boxes (□) on Linux.
+    """
     if not hook_text or not hook_text.strip():
         return None
     clamped_duration = max(1.0, min(8.0, float(duration_sec)))
-    wrapped = wrap_hook_text(hook_text)
-    escaped = escape_ffmpeg_drawtext(wrapped)
+    lines = [line.strip() for line in wrap_hook_text(hook_text).splitlines() if line.strip()]
+    if not lines:
+        return None
+
+    base_y = 160
+    line_step = 68
+    filters: list[str] = []
+    for idx, line in enumerate(lines):
+        escaped = escape_ffmpeg_drawtext(line)
+        y_pos = base_y + (idx * line_step)
+        filters.append(
+            f"drawtext=text='{escaped}':"
+            "fontcolor=white:fontsize=50:"
+            f"x=(w-text_w)/2:y={y_pos}:"
+            "box=1:boxcolor=black@0.72:boxborderw=18:"
+            f"enable='between(t,0,{clamped_duration:.2f})'"
+        )
+    return ",".join(filters)
+
+
+def build_push_in_zoom_filter(
+    duration_sec: float,
+    *,
+    max_zoom: float = 1.08,
+    fps: int = 30,
+) -> str | None:
+    """Build a smooth continuous push-in zoom (1.00x -> max_zoom) with climax acceleration."""
+    dur = float(duration_sec)
+    zoom_delta = max(0.0, float(max_zoom) - 1.0)
+    if dur <= 0.5 or zoom_delta <= 0.001:
+        return None
+    total_frames = max(1.0, dur * fps)
+    z_expr = f"min({max_zoom:.3f},1+{zoom_delta:.4f}*pow(min(on/{total_frames:.1f},1),1.3))"
     return (
-        f"drawtext=text='{escaped}':"
-        "fontcolor=white:fontsize=50:"
-        "x=(w-text_w)/2:y=160:"
-        "line_spacing=10:"
-        "box=1:boxcolor=black@0.72:boxborderw=22:"
-        f"enable='between(t,0,{clamped_duration:.2f})'"
+        f"fps={fps},"
+        "scale=1620:2880:flags=bilinear,"
+        f"zoompan=z='{z_expr}':d=1:x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':s=1080x1920:fps={fps},"
+        "setsar=1"
     )
+
+
+def build_fade_filter(
+    duration_sec: float,
+    *,
+    fade_in_sec: float = 0.45,
+    fade_out_sec: float = 0.55,
+) -> str | None:
+    """Build smooth opening fade-in and closing fade-out transitions."""
+    dur = float(duration_sec)
+    if dur <= 0.5:
+        return None
+    parts: list[str] = []
+    fi = max(0.0, min(fade_in_sec, dur * 0.25))
+    fo = max(0.0, min(fade_out_sec, dur * 0.25))
+    if fi > 0:
+        parts.append(f"fade=t=in:st=0:d={fi:.2f}")
+    if fo > 0 and dur > fo:
+        fade_out_start = max(0.0, dur - fo)
+        parts.append(f"fade=t=out:st={fade_out_start:.2f}:d={fo:.2f}")
+    return ",".join(parts) if parts else None
 
 
 def build_watermark_filter(watermark_text: str | None) -> str | None:
@@ -91,9 +145,17 @@ def build_render_filter_chain(
     watermark_text: str | None = None,
     ass_path: Path | None = None,
     crop_filter: str | None = None,
+    clip_duration_sec: float | None = None,
+    enable_camera_zoom: bool = False,
+    enable_fade: bool = False,
 ) -> str:
-    """Assemble the complete 9:16 crop + hook banner + watermark + ASS subtitle chain."""
+    """Assemble the complete 9:16 crop + optional zoom + overlays + ASS + fade chain."""
     filters = [crop_filter or build_vertical_crop_filter()]
+
+    if enable_camera_zoom and clip_duration_sec is not None:
+        zoom_filter = build_push_in_zoom_filter(clip_duration_sec)
+        if zoom_filter:
+            filters.append(zoom_filter)
 
     hook_filter = build_hook_banner_filter(hook_text, duration_sec=hook_duration_sec)
     if hook_filter:
@@ -105,6 +167,11 @@ def build_render_filter_chain(
 
     if ass_path is not None:
         filters.append(f"ass='{escape_ffmpeg_filter_path(ass_path)}'")
+
+    if enable_fade and clip_duration_sec is not None:
+        fade_filter = build_fade_filter(clip_duration_sec)
+        if fade_filter:
+            filters.append(fade_filter)
 
     return ",".join(filters)
 
@@ -118,9 +185,12 @@ def cut_and_crop_clip(
     source_offset_sec: float = 0.0,
     hook_text: str | None = None,
     hook_duration_sec: float = 4.0,
+    enable_hook_banner: bool = True,
     watermark_text: str | None = None,
     ass_path: Path | None = None,
     framing_plan: FramingPlan | None = None,
+    enable_camera_zoom: bool = False,
+    enable_fade: bool = True,
     run_cmd=subprocess.run,
 ) -> Path:
     """Trim [clip_start_sec, clip_end_sec] relative to source_offset_sec and encode 9:16 MP4."""
@@ -130,10 +200,12 @@ def cut_and_crop_clip(
 
     seek_sec = max(0.0, clip_start_sec - source_offset_sec)
     output_path.parent.mkdir(parents=True, exist_ok=True)
+    effective_hook_text = hook_text if enable_hook_banner else None
 
     filter_args: list[str]
+    audio_filter_args: list[str] = []
     if framing_plan is not None and framing_plan.mode == "split_screen":
-        hook_f = build_hook_banner_filter(hook_text, duration_sec=hook_duration_sec)
+        hook_f = build_hook_banner_filter(effective_hook_text, duration_sec=hook_duration_sec)
         wm_f = build_watermark_filter(watermark_text)
         ass_f = f"ass='{escape_ffmpeg_filter_path(ass_path)}'" if ass_path is not None else None
         fc = build_split_screen_filter_complex(
@@ -150,13 +222,18 @@ def cut_and_crop_clip(
             else None
         )
         vf_chain = build_render_filter_chain(
-            hook_text=hook_text,
+            hook_text=effective_hook_text,
             hook_duration_sec=hook_duration_sec,
             watermark_text=watermark_text,
             ass_path=ass_path,
             crop_filter=crop_filter,
+            clip_duration_sec=duration,
+            enable_camera_zoom=enable_camera_zoom,
+            enable_fade=enable_fade,
         )
         filter_args = ["-vf", vf_chain]
+        if enable_camera_zoom:
+            audio_filter_args = ["-af", "aresample=async=1"]
 
     cmd = [
         "ffmpeg",
@@ -168,6 +245,7 @@ def cut_and_crop_clip(
         "-t",
         f"{duration:.3f}",
         *filter_args,
+        *audio_filter_args,
         "-c:v",
         "libx264",
         "-preset",

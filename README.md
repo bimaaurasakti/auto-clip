@@ -32,6 +32,8 @@ Admin (Vercel Dashboard / Telegram) ──▶ Approve / Re-Trim / Reject
 | `rss_ingest.yml` | Setiap 6 jam (`0 */6 * * *`) + `workflow_dispatch` | Memantau tabel `monitored_channels` via Atom RSS Feed YouTube dan melakukan *enqueue* idempoten ke `video_queue`. |
 | `sync_analytics.yml` | Mingguan Minggu `02:00 UTC` + `workflow_dispatch` | Menarik metrik `views`, `likes`, `comments` dari YouTube/IG/TikTok untuk klip `PUBLISHED` sebagai umpan balik *self-learning few-shot* Stage 3. |
 
+> **Standar Kurasi & Editing Viral:** Lihat [docs/viral-editing-playbook.md](docs/viral-editing-playbook.md) untuk rujukan formula hook, subtitle 1-kata ALL CAPS tengah layar, kamera *slow push-in zoom*, dan aturan *FYP-safe* yang diterapkan di worker.
+
 ---
 
 ## Checklist Setup Produksi ($0/bulan)

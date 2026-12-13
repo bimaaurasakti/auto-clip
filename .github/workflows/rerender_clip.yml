@@ -35,7 +35,7 @@ jobs:
           deno-version: v2.x
 
       - name: Install FFmpeg
-        run: sudo apt-get update && sudo apt-get install -y ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-roboto fonts-dejavu-core
 
       - name: Install Python dependencies
         run: pip install -r worker/requirements.txt
@@ -61,6 +61,9 @@ jobs:
           R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
           WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || '@AutoClip' }}
           ENABLE_SUBTITLES: ${{ vars.ENABLE_SUBTITLES || 'true' }}
+          SUBTITLE_STYLE: ${{ vars.SUBTITLE_STYLE || 'viral' }}
+          ENABLE_HOOK_BANNER: ${{ vars.ENABLE_HOOK_BANNER || 'false' }}
+          ENABLE_CAMERA_ZOOM: ${{ vars.ENABLE_CAMERA_ZOOM || 'true' }}
           WHISPER_MODEL_SIZE: ${{ vars.WHISPER_MODEL_SIZE || 'small' }}
           ENABLE_FACE_TRACKING: ${{ vars.ENABLE_FACE_TRACKING || 'true' }}
           FACE_TRACKING_SAMPLE_FPS: ${{ vars.FACE_TRACKING_SAMPLE_FPS || '2.0' }}

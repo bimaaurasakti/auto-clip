@@ -145,6 +145,75 @@ def build_karaoke_ass(
     return header + ("\n" + "\n".join(events) if events else "") + "\n"
 
 
+def build_viral_single_word_ass(
+    segments: Sequence[SubtitleSegment],
+    *,
+    play_res_x: int = 1080,
+    play_res_y: int = 1920,
+    font_name: str = "Roboto",
+    font_size: int = 88,
+    primary_color: str = "&H00FFFFFF",
+    outline_color: str = "&H64000000",
+    shadow_color: str = "&H96000000",
+    margin_v: int = 0,
+) -> str:
+    """Build minimalist 1-word-at-a-time ALL CAPS center-aligned ASS captions.
+
+    Follows docs/viral-editing-playbook.md: pure white bold geometric sans-serif,
+    soft dark drop shadow, dead-center alignment (\\an5), and crisp 80ms pop-in.
+    """
+    header = "\n".join(
+        [
+            "[Script Info]",
+            "ScriptType: v4.00+",
+            f"PlayResX: {play_res_x}",
+            f"PlayResY: {play_res_y}",
+            "WrapStyle: 2",
+            "ScaledBorderAndShadow: yes",
+            "",
+            "[V4+ Styles]",
+            (
+                "Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, "
+                "OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, "
+                "ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, "
+                "Alignment, MarginL, MarginR, MarginV, Encoding"
+            ),
+            (
+                f"Style: ViralWord,{font_name},{font_size},{primary_color},{primary_color},"
+                f"{outline_color},{shadow_color},-1,0,0,0,100,100,2,0,1,1.5,5,5,80,80,{margin_v},1"
+            ),
+            "",
+            "[Events]",
+            "Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text",
+        ]
+    )
+
+    flat_words: list[WordTiming] = []
+    for segment in segments:
+        for word in segment.words:
+            if word.word.strip():
+                flat_words.append(word)
+
+    events: list[str] = []
+    for idx, word in enumerate(flat_words):
+        clean = escape_ass_text(word.word).upper()
+        if not clean:
+            continue
+        w_start = max(0.0, float(word.start))
+        w_end = max(w_start + 0.04, float(word.end))
+        if idx + 1 < len(flat_words):
+            next_start = max(0.0, float(flat_words[idx + 1].start))
+            if next_start > w_start + 0.04 and w_end > next_start:
+                w_end = next_start
+
+        events.append(
+            f"Dialogue: 0,{format_ass_timestamp(w_start)},{format_ass_timestamp(w_end)},"
+            f"ViralWord,,0,0,0,,{{\\fscx92\\fscy92\\t(0,80,\\fscx100\\fscy100)}}{clean}"
+        )
+
+    return header + ("\n" + "\n".join(events) if events else "") + "\n"
+
+
 def extract_clip_audio(
     source_path: Path,
     audio_path: Path,
@@ -210,9 +279,10 @@ def transcribe_to_ass(
     device: str = "cpu",
     compute_type: str = "int8",
     language: str | None = None,
+    style: str = "karaoke",
     model_factory: Callable[..., Any] | None = None,
 ) -> Path | None:
-    """Transcribe media with faster-whisper word timestamps and write an ASS karaoke file."""
+    """Transcribe media with faster-whisper word timestamps and write an ASS subtitle file."""
     factory = model_factory or _default_whisper_model_factory
     model = factory(model_size=model_size, device=device, compute_type=compute_type)
 
@@ -247,7 +317,11 @@ def transcribe_to_ass(
     if not parsed_segments:
         return None
 
-    ass_content = build_karaoke_ass(parsed_segments)
+    normalized_style = (style or "karaoke").strip().lower()
+    if normalized_style == "viral":
+        ass_content = build_viral_single_word_ass(parsed_segments)
+    else:
+        ass_content = build_karaoke_ass(parsed_segments)
     output_ass_path.parent.mkdir(parents=True, exist_ok=True)
     output_ass_path.write_text(ass_content, encoding="utf-8")
     return output_ass_path
@@ -264,9 +338,10 @@ def generate_clip_subtitles_best_effort(
     model_size: str = "small",
     device: str = "cpu",
     compute_type: str = "int8",
+    style: str = "viral",
     subtitle_fn: Callable[..., Path | None] = transcribe_to_ass,
 ) -> Path | None:
-    """Extract clip audio and transcribe karaoke .ass subtitles; return None on skip/failure."""
+    """Extract clip audio and transcribe .ass subtitles; return None on skip/failure."""
     if not enabled:
         return None
     try:
@@ -279,12 +354,17 @@ def generate_clip_subtitles_best_effort(
             source_offset_sec=source_offset_sec,
         )
         ass_path = work_dir / "subtitles.ass"
+        kwargs: dict[str, Any] = {
+            "model_size": model_size,
+            "device": device,
+            "compute_type": compute_type,
+        }
+        if subtitle_fn is transcribe_to_ass:
+            kwargs["style"] = style
         return subtitle_fn(
             wav_path,
             ass_path,
-            model_size=model_size,
-            device=device,
-            compute_type=compute_type,
+            **kwargs,
         )
     except Exception:  # noqa: BLE001
         return None

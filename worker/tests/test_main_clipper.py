@@ -466,13 +466,26 @@ def test_run_cloud_clipper_injects_few_shot_examples_and_framing_plan(tmp_path: 
     )
     repo.top_clips = [
         {
+            "id": "top-1",
             "hook_text": "Top Viral Hook",
             "yt_title": "Viral Title #Shorts",
             "tiktok_caption": "TT",
             "ig_caption": "IG",
+            "start_time": 0.0,
+            "end_time": 28.0,
             "views_count": 25000,
             "likes_count": 1500,
             "comments_count": 120,
+        }
+    ]
+    repo.get_negative_feedback_clips = lambda limit=3, exclude_ids=None: [
+        {
+            "id": "neg-1",
+            "validation_status": "REJECTED",
+            "hook_text": "Weak Generic Hook",
+            "start_time": 0.0,
+            "end_time": 24.0,
+            "views_count": 0,
         }
     ]
     storage = _LocalFakeStorage()
@@ -516,4 +529,7 @@ def test_run_cloud_clipper_injects_few_shot_examples_and_framing_plan(tmp_path: 
     assert result["status"] == "COMPLETED"
     assert "few_shot_examples" in captured_stage3_kwargs
     assert captured_stage3_kwargs["few_shot_examples"][0]["hook_text"] == "Top Viral Hook"
+    assert "negative_examples" in captured_stage3_kwargs
+    assert captured_stage3_kwargs["negative_examples"][0]["hook_text"] == "Weak Generic Hook"
+    assert captured_stage3_kwargs["negative_examples"][0]["signal"] == "REJECTED_BY_ADMIN"
     assert captured_cut_kwargs["framing_plan"] == expected_plan
