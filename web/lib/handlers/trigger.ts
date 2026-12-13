@@ -7,6 +7,28 @@ import {
 } from "@/lib/github";
 import { InvalidYoutubeUrlError } from "@/lib/youtube";
 
+function extractUpstreamMessage(details: string): string | undefined {
+  const trimmed = details.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      "message" in parsed &&
+      typeof (parsed as { message: unknown }).message === "string"
+    ) {
+      const msg = (parsed as { message: string }).message.trim();
+      return msg.length > 0 ? msg : undefined;
+    }
+  } catch {
+    // Non-JSON upstream error body; omit raw HTML/text from client response
+  }
+  return undefined;
+}
+
 export interface TriggerHandlerDeps {
   env?: WebEnv;
   fetchImpl?: typeof fetch;
@@ -73,8 +95,13 @@ export function createTriggerHandler(deps?: TriggerHandlerDeps) {
         return NextResponse.json({ error: err.message }, { status: 503 });
       }
       if (err instanceof GithubTriggerApiError) {
+        const upstreamMessage = extractUpstreamMessage(err.details);
         return NextResponse.json(
-          { error: err.message, upstreamStatus: err.status },
+          {
+            error: err.message,
+            upstreamStatus: err.status,
+            ...(upstreamMessage ? { upstreamMessage } : {}),
+          },
           { status: 502 },
         );
       }

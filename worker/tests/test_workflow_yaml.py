@@ -138,3 +138,17 @@ def test_sync_analytics_and_scheduled_publish_workflows() -> None:
     pub_triggers = pub_data.get("on") if "on" in pub_data else pub_data.get(True)
     assert "schedule" in pub_triggers
     assert "--process-due" in str(pub_data["jobs"]["publish"]["steps"])
+
+
+def test_workflows_never_reference_secrets_in_if_expressions() -> None:
+    workflows_dir = Path(".github/workflows")
+    for wf_path in sorted(workflows_dir.glob("*.yml")):
+        data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+        for job_name, job in (data.get("jobs") or {}).items():
+            job_if = str(job.get("if", ""))
+            assert "secrets." not in job_if, f"{wf_path.name} job {job_name} references secrets in if:"
+            for step in job.get("steps") or []:
+                step_if = str(step.get("if", ""))
+                assert "secrets." not in step_if, (
+                    f"{wf_path.name} step {step.get('name')} references secrets in if:"
+                )

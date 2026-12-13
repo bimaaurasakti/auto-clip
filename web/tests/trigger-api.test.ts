@@ -149,6 +149,8 @@ describe("Trigger API & GitHub Actions workflow_dispatch (/api/trigger)", () => 
       expect(res502.status).toBe(502);
       const body502 = await res502.json();
       expect(body502.error).toBeTruthy();
+      expect(body502.upstreamStatus).toBe(upstreamStatus);
+      expect(body502.upstreamMessage).toBe("Upstream GitHub failure");
 
       await expect(
         triggerDailyClipperWorkflow({

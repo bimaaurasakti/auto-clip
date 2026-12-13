@@ -38,11 +38,12 @@ jobs:
         run: pip install -r worker/requirements.txt
 
       - name: Prepare YouTube cookies (optional)
-        if: ${{ secrets.YOUTUBE_COOKIES_TXT != '' }}
         env:
           YOUTUBE_COOKIES_TXT: ${{ secrets.YOUTUBE_COOKIES_TXT }}
         run: |
-          printf '%s' "$YOUTUBE_COOKIES_TXT" > /tmp/yt_cookies.txt
+          if [ -n "$YOUTUBE_COOKIES_TXT" ]; then
+            printf '%s' "$YOUTUBE_COOKIES_TXT" > /tmp/yt_cookies.txt
+          fi
 
       - name: Run AutoClip Worker
         env:
