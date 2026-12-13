@@ -31,6 +31,11 @@ jobs:
           cache: "pip"
           cache-dependency-path: worker/requirements.txt
 
+      - name: Set up Deno (yt-dlp JS runtime)
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+
       - name: Install FFmpeg
         run: sudo apt-get update && sudo apt-get install -y ffmpeg
 

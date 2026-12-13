@@ -152,3 +152,12 @@ def test_workflows_never_reference_secrets_in_if_expressions() -> None:
                 assert "secrets." not in step_if, (
                     f"{wf_path.name} step {step.get('name')} references secrets in if:"
                 )
+
+
+def test_yt_dlp_workflows_configure_deno_and_default_ejs_extras() -> None:
+    reqs = Path("worker/requirements.txt").read_text(encoding="utf-8")
+    assert "yt-dlp[default]" in reqs
+
+    for wf_name in ("daily_clipper.yml", "rerender_clip.yml"):
+        wf_text = Path(f".github/workflows/{wf_name}").read_text(encoding="utf-8")
+        assert "denoland/setup-deno@v2" in wf_text, f"{wf_name} missing setup-deno"
