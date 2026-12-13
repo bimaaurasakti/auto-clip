@@ -52,7 +52,7 @@ class Stage1Classification(BaseModel):
 class MomentCandidate(BaseModel):
     candidate_id: int = Field(ge=1)
     approx_start_sec: float = Field(ge=0.0)
-    approx_end_sec: float = Field(gt=0.0)
+    approx_end_sec: float = Field(ge=0.0)
     hook_reason: str
     visual_notes: str
     dialogue_snippet: str
@@ -72,7 +72,7 @@ class CuratedClip(BaseModel):
     rank: int = Field(ge=1, le=3)
     virality_score: int = Field(ge=1, le=100)
     start_time: float = Field(ge=0.0)
-    end_time: float = Field(gt=0.0)
+    end_time: float = Field(ge=0.0)
     hook_text: str = Field(min_length=1, max_length=120)
     yt_title: str = Field(min_length=1, max_length=100)
     yt_description: str = Field(min_length=1)

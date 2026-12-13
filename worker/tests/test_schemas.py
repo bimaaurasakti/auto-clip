@@ -96,3 +96,16 @@ def test_stage3_enforces_1_to_3_clips_and_stage_result_wraps() -> None:
 
     with pytest.raises(ValidationError):
         Stage3CuratedClips(clips=[])
+
+
+def test_ai_stage_schemas_are_compatible_with_google_genai_schema_transformer() -> None:
+    from google.genai import _transformers
+    from worker.ai_pipeline.schemas import (
+        Stage1Classification,
+        Stage2Candidates,
+        Stage3CuratedClips,
+    )
+
+    for schema_cls in (Stage1Classification, Stage2Candidates, Stage3CuratedClips):
+        transformed = _transformers.t_schema(None, schema_cls)
+        assert transformed is not None
