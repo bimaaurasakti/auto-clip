@@ -269,3 +269,20 @@ def test_burn_subtitles_onto_clip_copies_audio_and_burns_ass(tmp_path: Path) -> 
     cmd = captured_cmds[0]
     assert "-c:a" in cmd and "copy" in cmd
     assert any("ass=" in arg for arg in cmd)
+
+
+def test_drawtext_filters_include_escaped_fontfile_when_provided(tmp_path: Path) -> None:
+    from worker.media.cutter import build_hook_banner_filter, build_watermark_filter
+
+    fake_font = tmp_path / "arial.ttf"
+    fake_font.write_bytes(b"font")
+
+    wm = build_watermark_filter("@AutoClip", fontfile=fake_font)
+    assert wm is not None
+    assert "fontfile='" in wm
+    assert "arial.ttf" in wm
+
+    hook = build_hook_banner_filter("Judul Hook", fontfile=fake_font)
+    assert hook is not None
+    assert "fontfile='" in hook
+    assert "arial.ttf" in hook

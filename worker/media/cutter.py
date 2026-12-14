@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import subprocess
 import textwrap
 from pathlib import Path
@@ -41,6 +42,23 @@ def escape_ffmpeg_filter_path(path: Path) -> str:
     return posix.replace(":", r"\:").replace("'", r"\'")
 
 
+_UNSET_FONT = object()
+
+
+def _resolve_drawtext_fontfile() -> Path | None:
+    """Resolve a system TrueType font on Windows so FFmpeg drawtext avoids fontconfig."""
+    if os.name != "nt":
+        return None
+    for candidate in (
+        Path("C:/Windows/Fonts/arial.ttf"),
+        Path("C:/Windows/Fonts/segoeui.ttf"),
+        Path("C:/Windows/Fonts/calibri.ttf"),
+    ):
+        if candidate.exists():
+            return candidate
+    return None
+
+
 def wrap_hook_text(text: str, *, max_chars_per_line: int = 24, max_lines: int = 3) -> str:
     """Wrap hook banner text cleanly for 1080px vertical video."""
     lines = textwrap.wrap(text.strip(), width=max_chars_per_line)
@@ -54,6 +72,7 @@ def build_hook_banner_filter(
     hook_text: str | None,
     *,
     duration_sec: float = 4.0,
+    fontfile: Path | None | object = _UNSET_FONT,
 ) -> str | None:
     """Build newline-safe FFmpeg drawtext filters for the opening hook banner.
 
@@ -67,6 +86,13 @@ def build_hook_banner_filter(
     if not lines:
         return None
 
+    resolved_font = _resolve_drawtext_fontfile() if fontfile is _UNSET_FONT else fontfile
+    font_opt = (
+        f"fontfile='{escape_ffmpeg_filter_path(resolved_font)}':"
+        if isinstance(resolved_font, Path)
+        else ""
+    )
+
     base_y = 160
     line_step = 68
     filters: list[str] = []
@@ -75,6 +101,7 @@ def build_hook_banner_filter(
         y_pos = base_y + (idx * line_step)
         filters.append(
             f"drawtext=text='{escaped}':"
+            f"{font_opt}"
             "fontcolor=white:fontsize=50:"
             f"x=(w-text_w)/2:y={y_pos}:"
             "box=1:boxcolor=black@0.72:boxborderw=18:"
@@ -125,13 +152,24 @@ def build_fade_filter(
     return ",".join(parts) if parts else None
 
 
-def build_watermark_filter(watermark_text: str | None) -> str | None:
+def build_watermark_filter(
+    watermark_text: str | None,
+    *,
+    fontfile: Path | None | object = _UNSET_FONT,
+) -> str | None:
     """Build a subtle top-right watermark drawtext filter."""
     if not watermark_text or not watermark_text.strip():
         return None
     escaped = escape_ffmpeg_drawtext(watermark_text.strip())
+    resolved_font = _resolve_drawtext_fontfile() if fontfile is _UNSET_FONT else fontfile
+    font_opt = (
+        f"fontfile='{escape_ffmpeg_filter_path(resolved_font)}':"
+        if isinstance(resolved_font, Path)
+        else ""
+    )
     return (
         f"drawtext=text='{escaped}':"
+        f"{font_opt}"
         "fontcolor=white@0.48:fontsize=28:"
         "x=w-tw-40:y=60:"
         "shadowcolor=black@0.45:shadowx=1:shadowy=1"
