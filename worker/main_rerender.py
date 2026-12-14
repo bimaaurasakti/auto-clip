@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import shutil
 import sys
 import time
@@ -20,6 +21,22 @@ from worker.media.subtitle import (
 )
 from worker.utils.r2_storage import R2Storage
 from worker.utils.supabase_client import SupabaseRepository
+
+
+def _resolve_cookies_path(settings_cookies_path: Path | None, work_dir: Path) -> Path | None:
+    """Resolve cookies path from Settings or materialize YOUTUBE_COOKIES_TXT into work_dir."""
+    if settings_cookies_path is not None and settings_cookies_path.exists():
+        return settings_cookies_path
+    raw_cookies = os.environ.get("YOUTUBE_COOKIES_TXT", "")
+    if not raw_cookies.strip():
+        return settings_cookies_path
+    work_dir.mkdir(parents=True, exist_ok=True)
+    cookies_file = work_dir / "yt_cookies.txt"
+    normalized = raw_cookies.replace("\r\n", "\n").replace("\r", "")
+    if not normalized.endswith("\n"):
+        normalized += "\n"
+    cookies_file.write_text(normalized, encoding="utf-8")
+    return cookies_file
 
 
 def run_rerender_clip(
@@ -94,12 +111,13 @@ def run_rerender_clip(
                 shutil.copy2(clean_local, out_path)
             effective_mode = "subtitle_only"
         else:
+            effective_cookies_path = _resolve_cookies_path(settings.cookies_path, seg_work_dir)
             src_path, offset_start, _ = download_fn(
                 youtube_url,
                 start_time,
                 end_time,
                 seg_work_dir,
-                cookies_path=settings.cookies_path,
+                cookies_path=effective_cookies_path,
             )
 
             segments_dicts: list[dict[str, Any]] = []

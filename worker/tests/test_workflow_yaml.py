@@ -112,6 +112,9 @@ def test_rerender_clip_workflow_structure() -> None:
     assert "python -m worker.main_rerender" in steps_str
     assert "--mode" in steps_str
     assert "GEMINI_API_KEY" not in steps_str
+    for step in steps:
+        if step.get("shell") == "bash":
+            assert "runner.os != 'Windows'" in str(step.get("if", ""))
 
 
 def test_rss_ingest_workflow_structure() -> None:

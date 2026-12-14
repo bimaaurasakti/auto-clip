@@ -183,3 +183,70 @@ def test_run_rerender_clip_subtitle_only_fast_path_uses_clean_clip(tmp_path: Pat
     burn_mock.assert_called_once()
     assert captured_ass and "EDITED" in captured_ass[0]
     storage.delete_object.assert_called_once_with("clips/abc123def45/clip_1.mp4")
+
+
+def test_run_rerender_clip_materializes_youtube_cookies_txt_and_cleans_up(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("YOUTUBE_COOKIES_TXT", "# Netscape HTTP Cookie File\r\n.youtube.com\tTRUE\t/\tTRUE\t0\tSID\tabc\r\n")
+    settings = _make_settings(tmp_path)
+    clip_id = "clip-cookie-1"
+    queue_id = "queue-cookie-1"
+
+    repo = MagicMock()
+    repo.get_clip.return_value = {
+        "id": clip_id,
+        "queue_id": queue_id,
+        "start_time": 10.0,
+        "end_time": 25.0,
+        "r2_object_key": "clips/vid/clip_1.mp4",
+        "video_url": "https://pub-demo.r2.dev/clips/vid/clip_1.mp4",
+        "validation_status": "PENDING_REVIEW",
+    }
+    repo.get_queue_item.return_value = {
+        "id": queue_id,
+        "youtube_url": "https://www.youtube.com/watch?v=abc123def45",
+        "youtube_video_id": "abc123def45",
+    }
+    repo.update_clip.return_value = {"id": clip_id}
+
+    storage = MagicMock()
+    storage.upload_mp4.return_value = SimpleNamespace(
+        object_key="clips/abc123def45/retrim_clip-coo.mp4",
+        public_url="https://pub-demo.r2.dev/clips/abc123def45/retrim_clip-coo.mp4",
+    )
+
+    seen_cookie_contents: list[str] = []
+    seen_cookie_paths: list[Path] = []
+
+    def fake_download(url, start_sec, end_sec, work_dir, cookies_path=None):
+        assert cookies_path is not None
+        seen_cookie_paths.append(cookies_path)
+        seen_cookie_contents.append(cookies_path.read_text(encoding="utf-8"))
+        work_dir.mkdir(parents=True, exist_ok=True)
+        seg = work_dir / "seg.mp4"
+        seg.write_bytes(b"raw")
+        return seg, 5.0, 30.0
+
+    def fake_cut(src, out, **kwargs):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"rendered")
+        return out
+
+    run_rerender_clip(
+        clip_id,
+        mode="full",
+        settings=settings,
+        repo=repo,
+        storage=storage,
+        download_fn=fake_download,
+        cut_fn=fake_cut,
+        subtitle_fn=lambda *a, **kw: None,
+        face_track_fn=lambda *a, **kw: None,
+    )
+
+    assert len(seen_cookie_contents) == 1
+    assert "\r" not in seen_cookie_contents[0]
+    assert ".youtube.com" in seen_cookie_contents[0]
+    assert not seen_cookie_paths[0].exists()

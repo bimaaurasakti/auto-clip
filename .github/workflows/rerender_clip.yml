@@ -61,26 +61,13 @@ jobs:
         if: github.event.inputs.runner_target == 'cloud'
         run: pip install -r worker/requirements.txt && pip install --upgrade "yt-dlp[default]"
 
-      - name: Prepare YouTube cookies (optional)
-        shell: bash
-        env:
-          YOUTUBE_COOKIES_TXT: ${{ secrets.YOUTUBE_COOKIES_TXT }}
-        run: |
-          if [ -n "$YOUTUBE_COOKIES_TXT" ]; then
-            printf '%s\n' "$YOUTUBE_COOKIES_TXT" | tr -d '\r' > /tmp/yt_cookies.txt
-            COOKIE_LINES=$(grep -cvE '^(#|$)' /tmp/yt_cookies.txt || true)
-            echo "Prepared /tmp/yt_cookies.txt ($COOKIE_LINES active cookie entries)."
-            if [ "$COOKIE_LINES" -eq 0 ]; then
-              echo "::warning::YOUTUBE_COOKIES_TXT is set but contains no active cookie entries."
-            fi
-          fi
-
-      - name: Run Rerender Worker (No Gemini AI)
-        shell: bash
+      - name: Run Rerender Worker (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
         env:
           INPUT_CLIP_ID: ${{ github.event.inputs.clip_id }}
           INPUT_MODE: ${{ github.event.inputs.mode || 'auto' }}
-          YOUTUBE_COOKIES_PATH: /tmp/yt_cookies.txt
+          YOUTUBE_COOKIES_TXT: ${{ secrets.YOUTUBE_COOKIES_TXT }}
           YT_DLP_PROXY: ${{ secrets.YT_DLP_PROXY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -98,12 +85,33 @@ jobs:
           ENABLE_FACE_TRACKING: ${{ vars.ENABLE_FACE_TRACKING || 'true' }}
           FACE_TRACKING_SAMPLE_FPS: ${{ vars.FACE_TRACKING_SAMPLE_FPS || '2.0' }}
         run: |
-          if [ -d "C:/bima/Projects/Python/AutoClip/.venv/Scripts" ]; then
-            export PATH="C:/bima/Projects/Python/AutoClip/.venv/Scripts:$PATH"
-          fi
-          python -m worker.main_rerender --clip-id "$INPUT_CLIP_ID" --mode "$INPUT_MODE"
+          if (Test-Path "C:\bima\Projects\Python\AutoClip\.venv\Scripts") {
+            $env:PATH = "C:\bima\Projects\Python\AutoClip\.venv\Scripts;$env:PATH"
+          }
+          python -m worker.main_rerender --clip-id "$env:INPUT_CLIP_ID" --mode "$env:INPUT_MODE"
 
-      - name: Cleanup cookies
-        if: always()
+      - name: Run Rerender Worker (Linux/macOS)
+        if: runner.os != 'Windows'
         shell: bash
-        run: rm -f /tmp/yt_cookies.txt
+        env:
+          INPUT_CLIP_ID: ${{ github.event.inputs.clip_id }}
+          INPUT_MODE: ${{ github.event.inputs.mode || 'auto' }}
+          YOUTUBE_COOKIES_TXT: ${{ secrets.YOUTUBE_COOKIES_TXT }}
+          YT_DLP_PROXY: ${{ secrets.YT_DLP_PROXY }}
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
+          R2_ACCOUNT_ID: ${{ secrets.R2_ACCOUNT_ID }}
+          R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
+          R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
+          WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || '@AutoClip' }}
+          ENABLE_SUBTITLES: ${{ vars.ENABLE_SUBTITLES || 'true' }}
+          SUBTITLE_STYLE: ${{ vars.SUBTITLE_STYLE || 'viral' }}
+          ENABLE_HOOK_BANNER: ${{ vars.ENABLE_HOOK_BANNER || 'false' }}
+          ENABLE_CAMERA_ZOOM: ${{ vars.ENABLE_CAMERA_ZOOM || 'true' }}
+          WHISPER_MODEL_SIZE: ${{ vars.WHISPER_MODEL_SIZE || 'small' }}
+          ENABLE_FACE_TRACKING: ${{ vars.ENABLE_FACE_TRACKING || 'true' }}
+          FACE_TRACKING_SAMPLE_FPS: ${{ vars.FACE_TRACKING_SAMPLE_FPS || '2.0' }}
+        run: |
+          python -m worker.main_rerender --clip-id "$INPUT_CLIP_ID" --mode "$INPUT_MODE"
