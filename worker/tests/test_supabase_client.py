@@ -446,3 +446,34 @@ def test_get_negative_feedback_clips_combines_rejected_and_settled_low_views() -
         now=now,
     )
     assert [c["id"] for c in neg] == ["c-rej-1", "c-pub-low"]
+
+
+def test_insert_clip_persists_clean_key_and_subtitle_segments() -> None:
+    fake = FakeSupabaseClient()
+    repo = SupabaseRepository(fake)
+    clip = CuratedClip(
+        rank=1,
+        start_time=10.0,
+        end_time=45.0,
+        virality_score=85,
+        selection_rationale="Strong hook",
+        hook_text="Hook",
+        yt_title="Title",
+        yt_description="Desc",
+        tiktok_caption="TT",
+        ig_caption="IG",
+    )
+    segments = [
+        {"start": 0.1, "end": 1.0, "words": [{"word": "Halo", "start": 0.1, "end": 1.0}]}
+    ]
+
+    row = repo.insert_clip(
+        queue_id="q-1",
+        clip=clip,
+        r2_object_key="clips/vid/clip_1.mp4",
+        video_url="https://cdn.example.com/clips/vid/clip_1.mp4",
+        clean_r2_object_key="clips/vid/clip_1_clean.mp4",
+        subtitle_segments=segments,
+    )
+    assert row["clean_r2_object_key"] == "clips/vid/clip_1_clean.mp4"
+    assert row["subtitle_segments"] == segments

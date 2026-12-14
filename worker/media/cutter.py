@@ -266,3 +266,40 @@ def cut_and_crop_clip(
     if res.returncode != 0 or not output_path.exists():
         raise MediaRenderError(f"FFmpeg render failed: {res.stderr.strip()}")
     return output_path
+
+
+def burn_subtitles_onto_clip(
+    clean_clip_path: Path,
+    output_path: Path,
+    ass_path: Path,
+    *,
+    run_cmd=subprocess.run,
+) -> Path:
+    """Burn an .ass subtitle file onto a pre-rendered 9:16 clean clip without re-encoding audio."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    escaped_ass = escape_ffmpeg_filter_path(ass_path)
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-i",
+        str(clean_clip_path),
+        "-vf",
+        f"ass='{escaped_ass}'",
+        "-c:v",
+        "libx264",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "22",
+        "-pix_fmt",
+        "yuv420p",
+        "-c:a",
+        "copy",
+        "-movflags",
+        "+faststart",
+        str(output_path),
+    ]
+    res = run_cmd(cmd, capture_output=True, text=True, check=False)
+    if res.returncode != 0 or not output_path.exists():
+        raise MediaRenderError(f"FFmpeg subtitle burn failed: {res.stderr.strip()}")
+    return output_path

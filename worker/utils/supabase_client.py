@@ -255,11 +255,13 @@ class SupabaseRepository:
         clip: CuratedClip,
         r2_object_key: str,
         video_url: str,
+        clean_r2_object_key: str | None = None,
+        subtitle_segments: Sequence[dict[str, Any]] | None = None,
         validation_status: str = "PENDING_REVIEW",
         target_platforms: Sequence[str] | None = None,
     ) -> dict[str, Any]:
         """Persist a CuratedClip and its Cloudflare R2 URL into the clips table."""
-        payload = {
+        payload: dict[str, Any] = {
             "queue_id": queue_id,
             "start_time": clip.start_time,
             "end_time": clip.end_time,
@@ -272,7 +274,10 @@ class SupabaseRepository:
             "ig_caption": clip.ig_caption,
             "validation_status": validation_status,
             "target_platforms": list(target_platforms) if target_platforms is not None else list(DEFAULT_TARGET_PLATFORMS),
+            "subtitle_segments": list(subtitle_segments) if subtitle_segments is not None else [],
         }
+        if clean_r2_object_key is not None:
+            payload["clean_r2_object_key"] = clean_r2_object_key
         return self.insert_clip_record(payload)
 
     def insert_clip_record(self, payload: dict[str, Any]) -> dict[str, Any]:

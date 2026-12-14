@@ -9,10 +9,15 @@ from pathlib import Path
 from typing import Any
 
 from worker.config import Settings, load_settings
-from worker.media.cutter import cut_and_crop_clip
+from worker.media.cutter import burn_subtitles_onto_clip, cut_and_crop_clip
 from worker.media.downloader import download_clip_segment
 from worker.media.face_tracker import analyze_clip_framing_best_effort
-from worker.media.subtitle import generate_clip_subtitles_best_effort, transcribe_to_ass
+from worker.media.subtitle import (
+    dicts_to_segments,
+    generate_clip_subtitles_with_segments,
+    transcribe_to_ass,
+    write_ass_from_segments,
+)
 from worker.utils.r2_storage import R2Storage
 from worker.utils.supabase_client import SupabaseRepository
 
@@ -20,15 +25,17 @@ from worker.utils.supabase_client import SupabaseRepository
 def run_rerender_clip(
     clip_id: str,
     *,
+    mode: str = "auto",
     settings: Settings,
     repo: SupabaseRepository | None = None,
     storage: R2Storage | None = None,
     download_fn=download_clip_segment,
     cut_fn=cut_and_crop_clip,
+    burn_fn=burn_subtitles_onto_clip,
     subtitle_fn=transcribe_to_ass,
     face_track_fn=analyze_clip_framing_best_effort,
 ) -> dict[str, Any]:
-    """Re-trim and re-render an existing clip without calling Gemini AI."""
+    """Re-trim or re-burn subtitles on an existing clip without calling Gemini AI."""
     sb_repo = repo or SupabaseRepository.from_settings(settings)
     r2_storage = storage or R2Storage.from_settings(settings)
 
@@ -47,6 +54,11 @@ def run_rerender_clip(
     end_time = float(clip["end_time"])
     hook_text = clip.get("hook_text")
     old_object_key = str(clip.get("r2_object_key") or "").strip()
+    old_clean_key = str(clip.get("clean_r2_object_key") or "").strip()
+    raw_segments = clip.get("subtitle_segments") or []
+    normalized_mode = (mode or "auto").strip().lower()
+    if normalized_mode not in {"auto", "subtitle_only", "full"}:
+        raise ValueError(f"Unsupported rerender mode '{mode}'.")
 
     settings.work_dir.mkdir(parents=True, exist_ok=True)
     settings.output_dir.mkdir(parents=True, exist_ok=True)
@@ -55,61 +67,124 @@ def run_rerender_clip(
     out_dir = settings.output_dir / youtube_video_id
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"retrim_{clip_id[:8]}.mp4"
+    subtitle_style = getattr(settings, "subtitle_style", "viral")
 
     try:
-        src_path, offset_start, _ = download_fn(
-            youtube_url,
-            start_time,
-            end_time,
-            seg_work_dir,
-            cookies_path=settings.cookies_path,
+        use_fast_path = (
+            normalized_mode in {"auto", "subtitle_only"}
+            and bool(old_clean_key)
+            and isinstance(raw_segments, list)
+            and len(raw_segments) > 0
         )
-        ass_path = generate_clip_subtitles_best_effort(
-            src_path,
-            seg_work_dir,
-            clip_start_sec=start_time,
-            clip_end_sec=end_time,
-            source_offset_sec=offset_start,
-            enabled=getattr(settings, "enable_subtitles", True),
-            model_size=getattr(settings, "whisper_model_size", "small"),
-            device=getattr(settings, "whisper_device", "cpu"),
-            compute_type=getattr(settings, "whisper_compute_type", "int8"),
-            style=getattr(settings, "subtitle_style", "viral"),
-            subtitle_fn=subtitle_fn,
-        )
-        framing_plan = face_track_fn(
-            src_path,
-            clip_start_sec=start_time,
-            clip_end_sec=end_time,
-            source_offset_sec=offset_start,
-            enabled=getattr(settings, "enable_face_tracking", True),
-            sample_fps=getattr(settings, "face_tracking_sample_fps", 2.0),
-            analysis_width=getattr(settings, "face_tracking_analysis_width", 480),
-        )
-        cut_kwargs: dict[str, Any] = {
-            "clip_start_sec": start_time,
-            "clip_end_sec": end_time,
-            "source_offset_sec": offset_start,
-            "hook_text": hook_text,
-            "enable_hook_banner": getattr(settings, "enable_hook_banner", False),
-            "enable_camera_zoom": getattr(settings, "enable_camera_zoom", True),
-            "watermark_text": getattr(settings, "watermark_text", None),
-            "ass_path": ass_path,
-        }
-        if framing_plan is not None:
-            cut_kwargs["framing_plan"] = framing_plan
-        cut_fn(src_path, out_path, **cut_kwargs)
 
-        new_object_key = f"clips/{youtube_video_id}/retrim_{clip_id[:8]}_{int(time.time())}.mp4"
+        update_payload: dict[str, Any] = {}
+
+        if use_fast_path:
+            clean_local = seg_work_dir / "clean.mp4"
+            r2_storage.download_mp4(old_clean_key, clean_local)
+            parsed_segments = dicts_to_segments(raw_segments)
+            ass_path = write_ass_from_segments(
+                parsed_segments,
+                seg_work_dir / "subtitles.ass",
+                style=subtitle_style,
+            )
+            if ass_path is not None:
+                burn_fn(clean_local, out_path, ass_path)
+            else:
+                shutil.copy2(clean_local, out_path)
+            effective_mode = "subtitle_only"
+        else:
+            src_path, offset_start, _ = download_fn(
+                youtube_url,
+                start_time,
+                end_time,
+                seg_work_dir,
+                cookies_path=settings.cookies_path,
+            )
+
+            segments_dicts: list[dict[str, Any]] = []
+            ass_path: Path | None = None
+            if normalized_mode == "subtitle_only" and isinstance(raw_segments, list) and len(raw_segments) > 0:
+                parsed_segments = dicts_to_segments(raw_segments)
+                ass_path = write_ass_from_segments(
+                    parsed_segments,
+                    seg_work_dir / "subtitles.ass",
+                    style=subtitle_style,
+                )
+            elif subtitle_fn is transcribe_to_ass:
+                ass_path, segments_dicts = generate_clip_subtitles_with_segments(
+                    src_path,
+                    seg_work_dir,
+                    clip_start_sec=start_time,
+                    clip_end_sec=end_time,
+                    source_offset_sec=offset_start,
+                    enabled=getattr(settings, "enable_subtitles", True),
+                    model_size=getattr(settings, "whisper_model_size", "small"),
+                    device=getattr(settings, "whisper_device", "cpu"),
+                    compute_type=getattr(settings, "whisper_compute_type", "int8"),
+                    style=subtitle_style,
+                )
+            else:
+                from worker.media.subtitle import generate_clip_subtitles_best_effort
+
+                ass_path = generate_clip_subtitles_best_effort(
+                    src_path,
+                    seg_work_dir,
+                    clip_start_sec=start_time,
+                    clip_end_sec=end_time,
+                    source_offset_sec=offset_start,
+                    enabled=getattr(settings, "enable_subtitles", True),
+                    model_size=getattr(settings, "whisper_model_size", "small"),
+                    device=getattr(settings, "whisper_device", "cpu"),
+                    compute_type=getattr(settings, "whisper_compute_type", "int8"),
+                    style=subtitle_style,
+                    subtitle_fn=subtitle_fn,
+                )
+
+            framing_plan = face_track_fn(
+                src_path,
+                clip_start_sec=start_time,
+                clip_end_sec=end_time,
+                source_offset_sec=offset_start,
+                enabled=getattr(settings, "enable_face_tracking", True),
+                sample_fps=getattr(settings, "face_tracking_sample_fps", 2.0),
+                analysis_width=getattr(settings, "face_tracking_analysis_width", 480),
+            )
+            cut_kwargs: dict[str, Any] = {
+                "clip_start_sec": start_time,
+                "clip_end_sec": end_time,
+                "source_offset_sec": offset_start,
+                "hook_text": hook_text,
+                "enable_hook_banner": getattr(settings, "enable_hook_banner", False),
+                "enable_camera_zoom": getattr(settings, "enable_camera_zoom", True),
+                "watermark_text": getattr(settings, "watermark_text", None),
+                "ass_path": None if ass_path is not None else None,
+            }
+            if framing_plan is not None:
+                cut_kwargs["framing_plan"] = framing_plan
+
+            if ass_path is not None and burn_fn is not None:
+                clean_local = seg_work_dir / "clean.mp4"
+                cut_fn(src_path, clean_local, **cut_kwargs)
+                clean_key = f"clips/{youtube_video_id}/clean_{clip_id[:8]}_{int(time.time())}.mp4"
+                clean_upload = r2_storage.upload_mp4(clean_local, clean_key)
+                update_payload["clean_r2_object_key"] = clean_upload.object_key
+                burn_fn(clean_local, out_path, ass_path)
+            else:
+                cut_kwargs["ass_path"] = ass_path
+                cut_fn(src_path, out_path, **cut_kwargs)
+
+            if segments_dicts:
+                update_payload["subtitle_segments"] = segments_dicts
+            effective_mode = "full"
+
+        prefix = "sub" if effective_mode == "subtitle_only" else "retrim"
+        new_object_key = f"clips/{youtube_video_id}/{prefix}_{clip_id[:8]}_{int(time.time())}.mp4"
         upload_res = r2_storage.upload_mp4(out_path, new_object_key)
+        update_payload["r2_object_key"] = upload_res.object_key
+        update_payload["video_url"] = upload_res.public_url
 
-        updated = sb_repo.update_clip(
-            clip_id,
-            {
-                "r2_object_key": upload_res.object_key,
-                "video_url": upload_res.public_url,
-            },
-        )
+        updated = sb_repo.update_clip(clip_id, update_payload)
 
         if old_object_key and old_object_key != upload_res.object_key:
             try:
@@ -117,8 +192,16 @@ def run_rerender_clip(
             except Exception as exc:  # noqa: BLE001
                 print(f"[rerender] Warning: failed to delete old R2 key '{old_object_key}': {exc}", file=sys.stderr)
 
+        new_clean_key = update_payload.get("clean_r2_object_key")
+        if new_clean_key and old_clean_key and old_clean_key != new_clean_key:
+            try:
+                r2_storage.delete_object(old_clean_key)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[rerender] Warning: failed to delete old clean R2 key '{old_clean_key}': {exc}", file=sys.stderr)
+
         return {
             "status": "RERENDERED",
+            "mode": effective_mode,
             "clip_id": clip_id,
             "r2_object_key": upload_res.object_key,
             "video_url": upload_res.public_url,
@@ -132,10 +215,16 @@ def run_rerender_clip(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="AutoClip Re-Trim / Rerender Worker (No AI)")
     parser.add_argument("--clip-id", required=True, help="UUID of the clip row in Supabase clips table")
+    parser.add_argument(
+        "--mode",
+        default="auto",
+        choices=["auto", "subtitle_only", "full"],
+        help="Rerender mode: auto (fast-path if clean clip exists), subtitle_only, or full",
+    )
     args = parser.parse_args(argv)
 
     settings = load_settings(require_gemini_key=False, require_cloud=True)
-    result = run_rerender_clip(args.clip_id, settings=settings)
+    result = run_rerender_clip(args.clip_id, mode=args.mode, settings=settings)
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
     return 0
 

@@ -17,7 +17,7 @@ from worker.ai_pipeline.stage3_curate import (
     run_stage3_curate,
 )
 from worker.config import Settings, load_settings
-from worker.media.cutter import cut_and_crop_clip
+from worker.media.cutter import burn_subtitles_onto_clip, cut_and_crop_clip
 from worker.media.downloader import (
     BotBlockError,
     download_clip_segment,
@@ -25,7 +25,7 @@ from worker.media.downloader import (
     fetch_video_context,
 )
 from worker.media.face_tracker import analyze_clip_framing_best_effort
-from worker.media.subtitle import generate_clip_subtitles_best_effort
+from worker.media.subtitle import generate_clip_subtitles_with_segments
 from worker.utils.r2_storage import R2Storage, build_clip_object_key
 from worker.utils.retry import RateLimitExhaustedError
 from worker.utils.supabase_client import SupabaseRepository
@@ -44,10 +44,11 @@ def _run_pipeline_and_render(
     stage3_fn=run_stage3_curate,
     download_fn=download_clip_segment,
     cut_fn=cut_and_crop_clip,
+    burn_fn=burn_subtitles_onto_clip,
     face_track_fn=analyze_clip_framing_best_effort,
     few_shot_examples: list[dict[str, Any]] | None = None,
     negative_examples: list[dict[str, Any]] | None = None,
-) -> tuple[VideoInputContext, list[tuple[CuratedClip, Path]], list[str]]:
+) -> tuple[VideoInputContext, list[tuple[CuratedClip, Path, Path | None, list[dict[str, Any]]]], list[str]]:
     """Run metadata fetch, 3-stage Gemini AI pipeline, and per-clip FFmpeg rendering."""
     settings.work_dir.mkdir(parents=True, exist_ok=True)
     settings.output_dir.mkdir(parents=True, exist_ok=True)
@@ -110,7 +111,8 @@ def _run_pipeline_and_render(
                 cookies_path=settings.cookies_path,
             )
             out_path = video_out_dir / f"clip_{clip.rank}.mp4"
-            ass_path = generate_clip_subtitles_best_effort(
+            clean_out_path = video_out_dir / f"clip_{clip.rank}_clean.mp4"
+            ass_path, subtitle_segments = generate_clip_subtitles_with_segments(
                 src_path,
                 seg_work_dir,
                 clip_start_sec=clip.start_time,
@@ -139,12 +141,19 @@ def _run_pipeline_and_render(
                 "enable_hook_banner": getattr(settings, "enable_hook_banner", False),
                 "enable_camera_zoom": getattr(settings, "enable_camera_zoom", True),
                 "watermark_text": getattr(settings, "watermark_text", None),
-                "ass_path": ass_path,
+                "ass_path": None,
             }
             if framing_plan is not None:
                 cut_kwargs["framing_plan"] = framing_plan
-            cut_fn(src_path, out_path, **cut_kwargs)
-            rendered_items.append((clip, out_path))
+
+            saved_clean_path: Path | None = None
+            if ass_path is not None:
+                cut_fn(src_path, clean_out_path, **cut_kwargs)
+                burn_fn(clean_out_path, out_path, ass_path)
+                saved_clean_path = clean_out_path
+            else:
+                cut_fn(src_path, out_path, **cut_kwargs)
+            rendered_items.append((clip, out_path, saved_clean_path, subtitle_segments))
         except Exception as exc:  # noqa: BLE001
             errors.append(f"clip_rank_{clip.rank}: {exc}")
         finally:
@@ -208,7 +217,7 @@ def run_local_clipper(
         "ai_usage": _format_ai_usage(stage_results),
         "rendered_clips": [
             {**clip.model_dump(), "file_path": str(out_path)}
-            for clip, out_path in rendered_items
+            for clip, out_path, _clean_path, _segments in rendered_items
         ],
         "errors": errors,
         "manifest_path": str(manifest_path),
@@ -295,15 +304,22 @@ def run_cloud_clipper(
         sb_repo.insert_ai_logs_from_results(queue_id, stage_results, status="SUCCESS")
 
         uploaded_clips: list[dict[str, Any]] = []
-        for clip, out_path in rendered_items:
+        for clip, out_path, clean_out_path, subtitle_segments in rendered_items:
             try:
                 object_key = build_clip_object_key(ctx.youtube_video_id, clip.rank)
                 upload_res = r2_storage.upload_mp4(out_path, object_key)
+                clean_r2_key: str | None = None
+                if clean_out_path is not None and clean_out_path.exists():
+                    clean_key = build_clip_object_key(ctx.youtube_video_id, clip.rank, suffix="clean")
+                    clean_upload = r2_storage.upload_mp4(clean_out_path, clean_key)
+                    clean_r2_key = clean_upload.object_key
                 clip_row = sb_repo.insert_clip(
                     queue_id=queue_id,
                     clip=clip,
                     r2_object_key=upload_res.object_key,
                     video_url=upload_res.public_url,
+                    clean_r2_object_key=clean_r2_key,
+                    subtitle_segments=subtitle_segments,
                 )
                 uploaded_clips.append(clip_row)
                 if getattr(settings, "has_telegram_config", False):
@@ -319,6 +335,8 @@ def run_cloud_clipper(
                 errors.append(f"upload_rank_{clip.rank}: {exc}")
             finally:
                 out_path.unlink(missing_ok=True)
+                if clean_out_path is not None:
+                    clean_out_path.unlink(missing_ok=True)
 
         if not uploaded_clips:
             error_msg = f"All clip uploads failed for {ctx.youtube_video_id}: {errors}"

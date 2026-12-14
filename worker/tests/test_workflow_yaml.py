@@ -98,14 +98,19 @@ def test_rerender_clip_workflow_structure() -> None:
 
     triggers = data.get("on") if "on" in data else data.get(True)
     assert "workflow_dispatch" in triggers
-    clip_input = triggers["workflow_dispatch"]["inputs"]["clip_id"]
+    inputs = triggers["workflow_dispatch"]["inputs"]
+    clip_input = inputs["clip_id"]
     assert clip_input["required"] is True
     assert clip_input["type"] == "string"
+    assert inputs["mode"]["default"] == "auto"
+    assert inputs["runner_target"]["default"] == "self-hosted"
+    assert "self-hosted" in str(data["jobs"]["rerender"]["runs-on"])
 
     steps = data["jobs"]["rerender"]["steps"]
     steps_str = str(steps)
     assert "ffmpeg" in steps_str
     assert "python -m worker.main_rerender" in steps_str
+    assert "--mode" in steps_str
     assert "GEMINI_API_KEY" not in steps_str
 
 

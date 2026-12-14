@@ -36,6 +36,18 @@ export interface PlatformPublishResult {
   updated_at: string | null;
 }
 
+export interface SubtitleWord {
+  word: string;
+  start: number;
+  end: number;
+}
+
+export interface SubtitleSegment {
+  start: number;
+  end: number;
+  words: SubtitleWord[];
+}
+
 export interface ClipUpdatePatch {
   start_time?: number;
   end_time?: number;
@@ -48,6 +60,7 @@ export interface ClipUpdatePatch {
   scheduled_at?: string | null;
   validation_status?: ClipValidationStatus;
   validated_at?: string | null;
+  subtitle_segments?: SubtitleSegment[];
 }
 
 export interface VideoQueueItem {
@@ -75,7 +88,9 @@ export interface ClipItem {
   start_time: number;
   end_time: number;
   r2_object_key: string;
+  clean_r2_object_key?: string | null;
   video_url: string;
+  subtitle_segments?: SubtitleSegment[];
   hook_text: string | null;
   yt_title: string | null;
   yt_description: string | null;

@@ -206,12 +206,23 @@ class _LocalFakeRepo:
         self.ai_logs.extend(created)
         return created
 
-    def insert_clip(self, *, queue_id: str, clip: CuratedClip, r2_object_key: str, video_url: str):
+    def insert_clip(
+        self,
+        *,
+        queue_id: str,
+        clip: CuratedClip,
+        r2_object_key: str,
+        video_url: str,
+        clean_r2_object_key: str | None = None,
+        subtitle_segments: list[dict] | None = None,
+    ):
         row = {
             "id": f"clip-{len(self.clips) + 1}",
             "queue_id": queue_id,
             "r2_object_key": r2_object_key,
             "video_url": video_url,
+            "clean_r2_object_key": clean_r2_object_key,
+            "subtitle_segments": subtitle_segments or [],
             "validation_status": "PENDING_REVIEW",
             "yt_title": clip.yt_title,
         }

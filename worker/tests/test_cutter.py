@@ -245,3 +245,27 @@ def test_push_in_zoom_fade_and_minimalist_mode_in_cut_and_crop_clip(tmp_path: Pa
     assert "fade=t=in" in vf
     assert "fade=t=out" in vf
     assert "-af" in cmd and "aresample=async=1" in cmd
+
+
+def test_burn_subtitles_onto_clip_copies_audio_and_burns_ass(tmp_path: Path) -> None:
+    import subprocess
+    from worker.media.cutter import burn_subtitles_onto_clip
+
+    clean_mp4 = tmp_path / "clean.mp4"
+    clean_mp4.write_bytes(b"clean")
+    ass_file = tmp_path / "sub.ass"
+    ass_file.write_text("[Script Info]\n", encoding="utf-8")
+    out_mp4 = tmp_path / "final.mp4"
+    captured_cmds: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        captured_cmds.append(cmd)
+        out_mp4.write_bytes(b"final")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    res = burn_subtitles_onto_clip(clean_mp4, out_mp4, ass_file, run_cmd=fake_run)
+    assert res == out_mp4
+    assert len(captured_cmds) == 1
+    cmd = captured_cmds[0]
+    assert "-c:a" in cmd and "copy" in cmd
+    assert any("ass=" in arg for arg in cmd)

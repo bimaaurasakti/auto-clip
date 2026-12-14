@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -20,6 +20,7 @@ import {
   Quotes,
   Scissors,
   SpinnerGap,
+  TextT,
   Trash,
   WarningCircle,
   XCircle,
@@ -41,9 +42,14 @@ import {
   toDateTimeLocalValue,
 } from "@/lib/scheduler";
 import {
+  findActiveSubtitleText,
+  updateSegmentText,
+} from "@/lib/subtitle";
+import {
   PUBLISH_PLATFORMS,
   type ClipItem,
   type PublishPlatform,
+  type SubtitleSegment,
 } from "@/lib/types";
 
 interface ClipCardProps {
@@ -175,11 +181,17 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
 
   const [confirmingReject, setConfirmingReject] = useState(false);
   const [submittingAction, setSubmittingAction] = useState<
-    "approve" | "reject" | "retrim" | null
+    "approve" | "reject" | "retrim" | "subtitle" | null
   >(null);
   const [trimOpen, setTrimOpen] = useState(false);
   const [trimStart, setTrimStart] = useState<number>(clip.start_time);
   const [trimEnd, setTrimEnd] = useState<number>(clip.end_time);
+  const [subtitleOpen, setSubtitleOpen] = useState(false);
+  const [editableSegments, setEditableSegments] = useState<SubtitleSegment[]>(
+    () => clip.subtitle_segments ?? [],
+  );
+  const [videoTimeSec, setVideoTimeSec] = useState(0);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
   const [scheduleEnabled, setScheduleEnabled] = useState<boolean>(
     Boolean(clip.scheduled_at),
   );
@@ -199,7 +211,9 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
       start_time: clip.start_time,
       end_time: clip.end_time,
       r2_object_key: clip.r2_object_key,
+      clean_r2_object_key: clip.clean_r2_object_key,
       video_url: clip.video_url,
+      subtitle_segments: clip.subtitle_segments,
       validation_status: clip.validation_status,
       publish_results: clip.publish_results,
       target_platforms: clip.target_platforms,
@@ -212,6 +226,7 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
     }));
     setTrimStart(clip.start_time);
     setTrimEnd(clip.end_time);
+    setEditableSegments(clip.subtitle_segments ?? []);
     if (clip.scheduled_at) {
       setScheduleEnabled(true);
       setScheduleLocalInput(toDateTimeLocalValue(clip.scheduled_at));
@@ -469,6 +484,74 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
     }
   }
 
+  const savedSegments = currentClip.subtitle_segments ?? [];
+  const hasSubtitleChanged =
+    JSON.stringify(editableSegments) !== JSON.stringify(savedSegments);
+  const activeSubtitle = subtitleOpen
+    ? findActiveSubtitleText(editableSegments, videoTimeSec)
+    : null;
+
+  function handleSeekToSegment(sec: number) {
+    if (!videoRef.current) return;
+    videoRef.current.currentTime = sec;
+    void videoRef.current.play().catch(() => {});
+  }
+
+  async function handleSaveSubtitle() {
+    if (
+      !isEditable ||
+      submittingAction !== null ||
+      editableSegments.length === 0 ||
+      !hasSubtitleChanged
+    ) {
+      return;
+    }
+
+    setSubmittingAction("subtitle");
+    setConfirmingReject(false);
+    setActionError(null);
+    setActionInfo(null);
+
+    try {
+      const response = await fetch(
+        `/api/clips/${encodeURIComponent(currentClip.id)}/subtitle`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ subtitleSegments: editableSegments }),
+        },
+      );
+
+      const payload = (await response.json().catch(() => ({}))) as {
+        error?: string;
+        message?: string;
+        item?: ClipItem;
+      };
+
+      if (!response.ok) {
+        setActionError(
+          payload.error ?? "Gagal memicu rerender subtitle klip.",
+        );
+        return;
+      }
+
+      if (payload.item) {
+        setCurrentClip(payload.item);
+        setEditableSegments(payload.item.subtitle_segments ?? editableSegments);
+      }
+
+      setActionInfo(
+        payload.message ??
+          "Subtitle disimpan & rerender dipicu. Klik Segarkan Status setelah proses selesai.",
+      );
+      router.refresh();
+    } catch {
+      setActionError("Gagal menghubungi server saat menyimpan subtitle.");
+    } finally {
+      setSubmittingAction(null);
+    }
+  }
+
   async function handleConfirmReject() {
     if (!isEditable || submittingAction !== null) {
       return;
@@ -517,14 +600,35 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
   return (
     <article className="flex flex-col overflow-hidden rounded-2xl border border-zinc-800 bg-[#121215]">
       <div className="border-b border-zinc-800 bg-[#09090B] p-3">
-        <div className="mx-auto aspect-[9/16] max-h-[520px] w-full overflow-hidden rounded-xl bg-black">
+        <div className="relative mx-auto aspect-[9/16] max-h-[520px] w-full overflow-hidden rounded-xl bg-black">
           <video
+            ref={videoRef}
             src={currentClip.video_url}
             controls
             preload="metadata"
             playsInline
+            onTimeUpdate={(e) => setVideoTimeSec(e.currentTarget.currentTime)}
             className="h-full w-full object-contain"
           />
+          {activeSubtitle && (
+            <div
+              aria-live="polite"
+              className="pointer-events-none absolute inset-x-4 bottom-14 flex flex-wrap justify-center gap-1 rounded-lg bg-black/75 px-3 py-1.5 text-center shadow-lg"
+            >
+              {activeSubtitle.words.map((word, idx) => (
+                <span
+                  key={`${idx}-${word}`}
+                  className={`text-sm font-extrabold uppercase tracking-wide ${
+                    idx === activeSubtitle.activeWordIndex
+                      ? "text-amber-300"
+                      : "text-white"
+                  }`}
+                >
+                  {word}
+                </span>
+              ))}
+            </div>
+          )}
         </div>
       </div>
 
@@ -982,6 +1086,109 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
                 )}
               </div>
 
+              <div className="rounded-xl border border-zinc-800/90 bg-[#09090B]/70 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSubtitleOpen((prev) => !prev)}
+                    aria-expanded={subtitleOpen}
+                    className="inline-flex items-center gap-1.5 rounded text-xs font-medium text-zinc-200 transition-colors hover:text-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                  >
+                    <TextT size={14} weight="bold" aria-hidden="true" />
+                    <span>Edit Subtitle (Live Preview)</span>
+                  </button>
+                  <span className="font-mono text-[11px] tabular-nums text-zinc-400">
+                    {editableSegments.length} segmen
+                  </span>
+                </div>
+
+                {subtitleOpen && (
+                  <div className="animate-panel-enter mt-3 space-y-2.5 border-t border-zinc-800/80 pt-3">
+                    {editableSegments.length === 0 ? (
+                      <p className="text-[11px] text-zinc-400">
+                        Data subtitle belum tersedia untuk klip ini. Gunakan Re-Trim atau render ulang klip untuk menghasilkan segmen subtitle yang dapat diedit.
+                      </p>
+                    ) : (
+                      <>
+                        <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                          {editableSegments.map((seg, idx) => (
+                            <div
+                              key={`${idx}-${seg.start}`}
+                              className="flex items-start gap-2"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleSeekToSegment(seg.start)}
+                                title="Lompat ke detik ini"
+                                className="mt-1.5 shrink-0 rounded border border-zinc-800 bg-[#121215] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-zinc-300 transition-colors hover:border-emerald-500/40 hover:text-emerald-300"
+                              >
+                                {formatSecondsToTimestamp(seg.start)}
+                              </button>
+                              <input
+                                type="text"
+                                aria-label={`Subtitle segmen ${idx + 1}`}
+                                value={seg.words.map((w) => w.word).join(" ")}
+                                disabled={submittingAction !== null}
+                                onChange={(e) => {
+                                  const nextText = e.target.value;
+                                  setEditableSegments((prev) =>
+                                    prev.map((item, itemIdx) =>
+                                      itemIdx === idx
+                                        ? updateSegmentText(item, nextText)
+                                        : item,
+                                    ),
+                                  );
+                                }}
+                                className="w-full rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 transition-colors focus:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-400/30 disabled:opacity-60"
+                              />
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={handleSaveSubtitle}
+                            disabled={
+                              submittingAction !== null || !hasSubtitleChanged
+                            }
+                            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                          >
+                            {submittingAction === "subtitle" ? (
+                              <>
+                                <SpinnerGap
+                                  size={14}
+                                  weight="bold"
+                                  className="animate-spin"
+                                  aria-hidden="true"
+                                />
+                                <span>Merender Subtitle...</span>
+                              </>
+                            ) : (
+                              <>
+                                <TextT size={14} weight="bold" aria-hidden="true" />
+                                <span>Simpan &amp; Rerender Subtitle</span>
+                              </>
+                            )}
+                          </button>
+
+                          {hasSubtitleChanged && (
+                            <button
+                              type="button"
+                              onClick={() => setEditableSegments(savedSegments)}
+                              disabled={submittingAction !== null}
+                              className="inline-flex min-h-9 items-center justify-center rounded-lg border border-zinc-700 px-3 py-1.5 text-[11px] font-medium text-zinc-300 transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                            >
+                              Atur Ulang
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
+                )}
+              </div>
+
               <fieldset className="space-y-2">
                 <legend className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
                   Target Platform Publikasi
@@ -1099,6 +1306,109 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
                         className="w-full rounded-lg border border-zinc-800 bg-[#121215] px-3 py-1.5 font-mono text-xs text-zinc-100 focus:border-amber-500/60 focus:outline-none focus:ring-2 focus:ring-amber-400/30 disabled:opacity-60"
                       />
                     </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="rounded-xl border border-zinc-800/90 bg-[#09090B]/70 p-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setSubtitleOpen((prev) => !prev)}
+                    aria-expanded={subtitleOpen}
+                    className="inline-flex items-center gap-1.5 rounded text-xs font-medium text-zinc-200 transition-colors hover:text-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                  >
+                    <TextT size={14} weight="bold" aria-hidden="true" />
+                    <span>Edit Subtitle (Live Preview)</span>
+                  </button>
+                  <span className="font-mono text-[11px] tabular-nums text-zinc-400">
+                    {editableSegments.length} segmen
+                  </span>
+                </div>
+
+                {subtitleOpen && (
+                  <div className="animate-panel-enter mt-3 space-y-2.5 border-t border-zinc-800/80 pt-3">
+                    {editableSegments.length === 0 ? (
+                      <p className="text-[11px] text-zinc-400">
+                        Data subtitle belum tersedia untuk klip ini. Gunakan Re-Trim atau render ulang klip untuk menghasilkan segmen subtitle yang dapat diedit.
+                      </p>
+                    ) : (
+                      <>
+                        <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
+                          {editableSegments.map((seg, idx) => (
+                            <div
+                              key={`${idx}-${seg.start}`}
+                              className="flex items-start gap-2"
+                            >
+                              <button
+                                type="button"
+                                onClick={() => handleSeekToSegment(seg.start)}
+                                title="Lompat ke detik ini"
+                                className="mt-1.5 shrink-0 rounded border border-zinc-800 bg-[#121215] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-zinc-300 transition-colors hover:border-emerald-500/40 hover:text-emerald-300"
+                              >
+                                {formatSecondsToTimestamp(seg.start)}
+                              </button>
+                              <input
+                                type="text"
+                                aria-label={`Subtitle segmen ${idx + 1}`}
+                                value={seg.words.map((w) => w.word).join(" ")}
+                                disabled={submittingAction !== null}
+                                onChange={(e) => {
+                                  const nextText = e.target.value;
+                                  setEditableSegments((prev) =>
+                                    prev.map((item, itemIdx) =>
+                                      itemIdx === idx
+                                        ? updateSegmentText(item, nextText)
+                                        : item,
+                                    ),
+                                  );
+                                }}
+                                className="w-full rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 transition-colors focus:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-400/30 disabled:opacity-60"
+                              />
+                            </div>
+                          ))}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                          <button
+                            type="button"
+                            onClick={handleSaveSubtitle}
+                            disabled={
+                              submittingAction !== null || !hasSubtitleChanged
+                            }
+                            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                          >
+                            {submittingAction === "subtitle" ? (
+                              <>
+                                <SpinnerGap
+                                  size={14}
+                                  weight="bold"
+                                  className="animate-spin"
+                                  aria-hidden="true"
+                                />
+                                <span>Merender Subtitle...</span>
+                              </>
+                            ) : (
+                              <>
+                                <TextT size={14} weight="bold" aria-hidden="true" />
+                                <span>Simpan &amp; Rerender Subtitle</span>
+                              </>
+                            )}
+                          </button>
+
+                          {hasSubtitleChanged && (
+                            <button
+                              type="button"
+                              onClick={() => setEditableSegments(savedSegments)}
+                              disabled={submittingAction !== null}
+                              className="inline-flex min-h-9 items-center justify-center rounded-lg border border-zinc-700 px-3 py-1.5 text-[11px] font-medium text-zinc-300 transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                            >
+                              Atur Ulang
+                            </button>
+                          )}
+                        </div>
+                      </>
+                    )}
                   </div>
                 )}
               </div>

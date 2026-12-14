@@ -103,3 +103,83 @@ def test_run_rerender_clip_raises_when_clip_not_found(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="not found"):
         run_rerender_clip("missing-id", settings=settings, repo=repo, storage=MagicMock())
+
+
+def test_run_rerender_clip_subtitle_only_fast_path_uses_clean_clip(tmp_path: Path) -> None:
+    settings = _make_settings(tmp_path)
+    clip_id = "clip-uuid-fast"
+    queue_id = "queue-uuid-fast"
+
+    repo = MagicMock()
+    repo.get_clip.return_value = {
+        "id": clip_id,
+        "queue_id": queue_id,
+        "start_time": 10.0,
+        "end_time": 30.0,
+        "r2_object_key": "clips/abc123def45/clip_1.mp4",
+        "clean_r2_object_key": "clips/abc123def45/clip_1_clean.mp4",
+        "video_url": "https://pub-demo.r2.dev/clips/abc123def45/clip_1.mp4",
+        "subtitle_segments": [
+            {
+                "start": 0.2,
+                "end": 1.1,
+                "words": [{"word": "Edited", "start": 0.2, "end": 1.1}],
+            }
+        ],
+        "hook_text": "Hook",
+        "validation_status": "PENDING_REVIEW",
+    }
+    repo.get_queue_item.return_value = {
+        "id": queue_id,
+        "youtube_url": "https://www.youtube.com/watch?v=abc123def45",
+        "youtube_video_id": "abc123def45",
+    }
+    repo.update_clip.return_value = {
+        "id": clip_id,
+        "r2_object_key": "clips/abc123def45/sub_clip-uui.mp4",
+        "video_url": "https://pub-demo.r2.dev/clips/abc123def45/sub_clip-uui.mp4",
+    }
+
+    storage = MagicMock()
+    storage.download_mp4.side_effect = lambda key, dest: (
+        dest.parent.mkdir(parents=True, exist_ok=True),
+        dest.write_bytes(b"clean-mp4"),
+        dest,
+    )[-1]
+    storage.upload_mp4.return_value = SimpleNamespace(
+        object_key="clips/abc123def45/sub_clip-uui.mp4",
+        public_url="https://pub-demo.r2.dev/clips/abc123def45/sub_clip-uui.mp4",
+    )
+
+    download_mock = MagicMock()
+    face_track_mock = MagicMock()
+    captured_ass: list[str] = []
+
+    def fake_burn(clean_p: Path, out_p: Path, ass_p: Path) -> Path:
+        captured_ass.append(ass_p.read_text(encoding="utf-8"))
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes(b"burned-mp4")
+        return out_p
+
+    burn_mock = MagicMock(side_effect=fake_burn)
+
+    result = run_rerender_clip(
+        clip_id,
+        mode="subtitle_only",
+        settings=settings,
+        repo=repo,
+        storage=storage,
+        download_fn=download_mock,
+        face_track_fn=face_track_mock,
+        burn_fn=burn_mock,
+    )
+
+    assert result["status"] == "RERENDERED"
+    assert result["mode"] == "subtitle_only"
+    download_mock.assert_not_called()
+    face_track_mock.assert_not_called()
+    storage.download_mp4.assert_called_once()
+    assert storage.download_mp4.call_args[0][0] == "clips/abc123def45/clip_1_clean.mp4"
+    burn_mock.assert_called_once()
+    assert captured_ass and "EDITED" in captured_ass[0]
+    storage.delete_object.assert_called_once_with("clips/abc123def45/clip_1.mp4")

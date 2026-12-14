@@ -135,3 +135,19 @@ npm --prefix web test
 npm --prefix web run typecheck
 npm --prefix web run build
 ```
+
+## Self-Hosted Runner & Local Rerender (0 Kuota GitHub Actions)
+
+Workflow `.github/workflows/rerender_clip.yml` secara default diarahkan ke `self-hosted` runner agar proses edit subtitle dan Re-Trim tidak memotong kuota bulanan GitHub Actions cloud.
+
+### 1. Setup Self-Hosted Runner di PC Lokal
+1. Pastikan `python` (3.11+), `ffmpeg`, dan dependencies di `worker/requirements.txt` sudah terpasang di PC Anda.
+2. Buka **GitHub Repository -> Settings -> Actions -> Runners -> New self-hosted runner**.
+3. Ikuti perintah download & konfigurasi runner di OS Anda (Windows/Linux), lalu jalankan `./run.sh` (atau install sebagai service agar aktif di background).
+4. Setelah runner berstatus **Idle**, setiap klik **Simpan & Rerender Subtitle** atau **Terapkan Re-Trim** di Web Dashboard akan otomatis dieksekusi oleh PC Anda.
+
+### 2. Fallback Manual via CLI Lokal
+Anda juga dapat menjalankan rerender secara manual tanpa GitHub Actions:
+```bash
+python -m worker.main_rerender --clip-id "<CLIP_UUID>" --mode subtitle_only
+```

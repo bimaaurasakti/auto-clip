@@ -173,3 +173,44 @@ def test_transcribe_to_ass_supports_viral_style(tmp_path: Path) -> None:
     assert "ViralWord" in text
     assert "MULAI" in text
     assert "SEKARANG" in text
+
+
+def test_segments_roundtrip_and_write_ass(tmp_path: Path) -> None:
+    from worker.media.subtitle import (
+        SubtitleSegment,
+        WordTiming,
+        dicts_to_segments,
+        segments_to_dicts,
+        write_ass_from_segments,
+    )
+
+    segs = [
+        SubtitleSegment(
+            start=0.1,
+            end=1.2,
+            words=[
+                WordTiming(word="Halo", start=0.1, end=0.5),
+                WordTiming(word="dunia{test}", start=0.6, end=1.2),
+            ],
+        )
+    ]
+    serialized = segments_to_dicts(segs)
+    assert serialized == [
+        {
+            "start": 0.1,
+            "end": 1.2,
+            "words": [
+                {"word": "Halo", "start": 0.1, "end": 0.5},
+                {"word": "dunia{test}", "start": 0.6, "end": 1.2},
+            ],
+        }
+    ]
+    restored = dicts_to_segments(serialized)
+    assert restored == segs
+
+    ass_out = tmp_path / "out.ass"
+    written = write_ass_from_segments(restored, ass_out, style="viral")
+    assert written == ass_out
+    content = ass_out.read_text(encoding="utf-8")
+    assert "Dialogue:" in content
+    assert r"DUNIA\{TEST\}" in content

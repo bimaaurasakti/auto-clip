@@ -151,8 +151,14 @@ export async function triggerPublishClipWorkflow(
   };
 }
 
+export type RerenderMode = "auto" | "subtitle_only" | "full";
+
+export interface TriggerRerenderClipOptions extends TriggerPublishClipOptions {
+  mode?: RerenderMode;
+}
+
 export async function triggerRerenderClipWorkflow(
-  options: TriggerPublishClipOptions,
+  options: TriggerRerenderClipOptions,
 ): Promise<TriggerPublishClipResult> {
   const normalizedClipId =
     typeof options?.clipId === "string" ? options.clipId.trim() : "";
@@ -160,9 +166,14 @@ export async function triggerRerenderClipWorkflow(
     throw new Error("Parameter clip_id wajib diisi untuk memicu rerender_clip.yml.");
   }
 
+  const inputs: Record<string, string> = { clip_id: normalizedClipId };
+  if (options.mode) {
+    inputs.mode = options.mode;
+  }
+
   const ref = await dispatchGithubWorkflow(
     "rerender_clip.yml",
-    { clip_id: normalizedClipId },
+    inputs,
     options,
   );
 

@@ -58,3 +58,12 @@ def test_migration_enables_strict_rls_without_anon_policies() -> None:
     # Spec Section 3.2: no policies allowing anon/authenticated browser access
     assert re.search(r"CREATE\s+POLICY\b.*\bTO\s+anon\b", sql, re.IGNORECASE | re.DOTALL) is None
     assert re.search(r"CREATE\s+POLICY\b.*\bTO\s+authenticated\b", sql, re.IGNORECASE | re.DOTALL) is None
+
+
+def test_subtitle_editor_migration_adds_columns() -> None:
+    migration_path = Path("supabase/migrations/0002_subtitle_editor.sql")
+    assert migration_path.exists(), "0002_subtitle_editor.sql must exist"
+    sql = migration_path.read_text(encoding="utf-8")
+    assert "clean_r2_object_key" in sql
+    assert "subtitle_segments" in sql
+    assert "JSONB" in sql.upper()

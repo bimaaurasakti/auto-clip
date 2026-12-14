@@ -18,6 +18,8 @@ import {
   type ClipUpdatePatch,
   type ClipValidationStatus,
   type PublishPlatform,
+  type SubtitleSegment,
+  type SubtitleWord,
 } from "@/lib/types";
 
 export interface ClipRouteContext {
@@ -92,6 +94,71 @@ function parseRetrimPayload(
       endTime: Number(endTime.toFixed(2)),
     },
   };
+}
+
+function parseSubtitlePayload(
+  rawText: string,
+): { ok: true; segments: SubtitleSegment[] } | { ok: false; error: string } {
+  if (rawText.trim().length === 0) {
+    return { ok: false, error: "Payload subtitleSegments wajib diisi." };
+  }
+
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawText);
+  } catch {
+    return { ok: false, error: "Payload JSON tidak valid." };
+  }
+
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "Payload JSON harus berupa objek." };
+  }
+
+  const rawSegments = (parsed as Record<string, unknown>).subtitleSegments;
+  if (!Array.isArray(rawSegments) || rawSegments.length === 0) {
+    return { ok: false, error: "subtitleSegments harus berupa array non-kosong." };
+  }
+
+  const segments: SubtitleSegment[] = [];
+  for (const item of rawSegments) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { ok: false, error: "Setiap segmen subtitle harus berupa objek." };
+    }
+    const seg = item as Record<string, unknown>;
+    const segStart = Number(seg.start);
+    const segEnd = Number(seg.end);
+    if (!Number.isFinite(segStart) || segStart < 0 || !Number.isFinite(segEnd) || segEnd <= segStart) {
+      return { ok: false, error: "Timestamp segmen subtitle tidak valid." };
+    }
+    if (!Array.isArray(seg.words) || seg.words.length === 0) {
+      return { ok: false, error: "Setiap segmen subtitle wajib memiliki daftar kata." };
+    }
+    const words: SubtitleWord[] = [];
+    for (const w of seg.words) {
+      if (!w || typeof w !== "object" || Array.isArray(w)) {
+        return { ok: false, error: "Format kata subtitle tidak valid." };
+      }
+      const wordObj = w as Record<string, unknown>;
+      const wordText = typeof wordObj.word === "string" ? wordObj.word.trim() : "";
+      const wStart = Number(wordObj.start);
+      const wEnd = Number(wordObj.end);
+      if (!wordText || !Number.isFinite(wStart) || wStart < 0 || !Number.isFinite(wEnd) || wEnd <= wStart) {
+        return { ok: false, error: "Kata atau timestamp kata subtitle tidak valid." };
+      }
+      words.push({
+        word: wordText,
+        start: Number(wStart.toFixed(3)),
+        end: Number(wEnd.toFixed(3)),
+      });
+    }
+    segments.push({
+      start: Number(segStart.toFixed(3)),
+      end: Number(segEnd.toFixed(3)),
+      words,
+    });
+  }
+
+  return { ok: true, segments };
 }
 
 interface ParsedApproveBody {
@@ -511,7 +578,11 @@ export function createClipActionHandlers(deps?: ClipActionHandlersDeps) {
       }
 
       const r2Key = clip.r2_object_key.trim();
-      if (r2Key.length > 0) {
+      const cleanR2Key =
+        typeof clip.clean_r2_object_key === "string"
+          ? clip.clean_r2_object_key.trim()
+          : "";
+      if (r2Key.length > 0 || cleanR2Key.length > 0) {
         if (!hasR2DeleteConfig(envCfg)) {
           return NextResponse.json(
             {
@@ -523,17 +594,26 @@ export function createClipActionHandlers(deps?: ClipActionHandlersDeps) {
         }
 
         const deleteFn = deps?.deleteR2ObjectFn ?? deleteR2Object;
-        try {
-          await deleteFn(r2Key, { env: envCfg });
-        } catch (r2Err) {
-          const detail =
-            r2Err instanceof Error ? r2Err.message : String(r2Err);
-          return NextResponse.json(
-            {
-              error: `Gagal menghapus file video di Cloudflare R2: ${detail}`,
-            },
-            { status: 502 },
-          );
+        if (r2Key.length > 0) {
+          try {
+            await deleteFn(r2Key, { env: envCfg });
+          } catch (r2Err) {
+            const detail =
+              r2Err instanceof Error ? r2Err.message : String(r2Err);
+            return NextResponse.json(
+              {
+                error: `Gagal menghapus file video di Cloudflare R2: ${detail}`,
+              },
+              { status: 502 },
+            );
+          }
+        }
+        if (cleanR2Key.length > 0 && cleanR2Key !== r2Key) {
+          try {
+            await deleteFn(cleanR2Key, { env: envCfg });
+          } catch {
+            // Best-effort cleanup for clean clip
+          }
         }
       }
 
@@ -673,9 +753,125 @@ export function createClipActionHandlers(deps?: ClipActionHandlersDeps) {
     }
   }
 
+  async function handleRerenderSubtitle(
+    req: NextRequest,
+    context: ClipRouteContext,
+  ): Promise<NextResponse> {
+    const envCfg = getEnv();
+    const repo = resolveRepository(envCfg);
+    if (!repo) {
+      return NextResponse.json(
+        { error: "Supabase belum dikonfigurasi." },
+        { status: 503 },
+      );
+    }
+
+    const params = await context.params;
+    const clipId = typeof params?.id === "string" ? params.id.trim() : "";
+    if (!clipId) {
+      return NextResponse.json(
+        { error: "ID klip wajib diisi." },
+        { status: 400 },
+      );
+    }
+
+    const rawBody = await req.text();
+    const parsedBody = parseSubtitlePayload(rawBody);
+    if (!parsedBody.ok) {
+      return NextResponse.json({ error: parsedBody.error }, { status: 400 });
+    }
+
+    try {
+      const clip = await repo.getClip(clipId);
+      if (!clip) {
+        return NextResponse.json(
+          { error: "Klip tidak ditemukan." },
+          { status: 404 },
+        );
+      }
+
+      if (!ACTIONABLE_CLIP_STATUSES.has(clip.validation_status)) {
+        return NextResponse.json(
+          {
+            error: `Subtitle klip dengan status ${clip.validation_status} tidak dapat diubah.`,
+          },
+          { status: 409 },
+        );
+      }
+
+      if (
+        !envCfg.hasGithub ||
+        !envCfg.githubPat ||
+        !envCfg.githubOwner ||
+        !envCfg.githubRepo
+      ) {
+        return NextResponse.json(
+          {
+            error:
+              "Integrasi GitHub Actions belum dikonfigurasi (GITHUB_PAT / GITHUB_OWNER / GITHUB_REPO).",
+          },
+          { status: 503 },
+        );
+      }
+
+      const updatedClip = await repo.updateClip(clipId, {
+        subtitle_segments: parsedBody.segments,
+      });
+
+      const triggerFn =
+        deps?.triggerRerenderWorkflow ?? triggerRerenderClipWorkflow;
+
+      try {
+        const triggerResult = await triggerFn({
+          clipId,
+          mode: "subtitle_only",
+          env: envCfg,
+          fetchImpl: deps?.fetchImpl,
+        });
+
+        return NextResponse.json(
+          {
+            ok: true,
+            message: triggerResult.message,
+            item: updatedClip,
+          },
+          { status: 200 },
+        );
+      } catch (triggerErr) {
+        try {
+          await repo.updateClip(clipId, {
+            subtitle_segments: clip.subtitle_segments ?? [],
+          });
+        } catch {
+          // Best-effort rollback
+        }
+        throw triggerErr;
+      }
+    } catch (err) {
+      if (err instanceof NotFoundError) {
+        return NextResponse.json({ error: err.message }, { status: 404 });
+      }
+      if (err instanceof GithubTriggerConfigError) {
+        return NextResponse.json({ error: err.message }, { status: 503 });
+      }
+      if (err instanceof GithubTriggerApiError) {
+        return NextResponse.json(
+          { error: err.message, upstreamStatus: err.status },
+          { status: 502 },
+        );
+      }
+      const message =
+        err instanceof Error
+          ? err.message
+          : "Gagal memproses rerender subtitle klip.";
+      return NextResponse.json({ error: message }, { status: 500 });
+    }
+  }
+
   return {
     approve: handleApprove,
     reject: handleReject,
     retrim: handleRetrim,
+    subtitle: handleRerenderSubtitle,
   };
 }

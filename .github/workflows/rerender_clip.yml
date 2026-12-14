@@ -10,10 +10,27 @@ on:
         description: "UUID of the clip row in Supabase clips table"
         required: true
         type: string
+      mode:
+        description: "Rerender mode: auto (fast-path if clean clip exists), subtitle_only, or full"
+        required: false
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - subtitle_only
+          - full
+      runner_target:
+        description: "Where to run rerender: self-hosted (PC lokal, 0 kuota) or cloud (ubuntu-latest)"
+        required: false
+        default: "self-hosted"
+        type: choice
+        options:
+          - self-hosted
+          - cloud
 
 jobs:
   rerender:
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.inputs.runner_target == 'cloud' && 'ubuntu-latest' || 'self-hosted' }}
     timeout-minutes: 25
 
     steps:
@@ -23,6 +40,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python 3.11
+        if: github.event.inputs.runner_target == 'cloud'
         uses: actions/setup-python@v5
         with:
           python-version: "3.11"
@@ -30,17 +48,21 @@ jobs:
           cache-dependency-path: worker/requirements.txt
 
       - name: Set up Deno (yt-dlp JS runtime)
+        if: github.event.inputs.runner_target == 'cloud'
         uses: denoland/setup-deno@v2
         with:
           deno-version: v2.x
 
       - name: Install FFmpeg
+        if: github.event.inputs.runner_target == 'cloud'
         run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-roboto fonts-dejavu-core
 
       - name: Install Python dependencies
+        if: github.event.inputs.runner_target == 'cloud'
         run: pip install -r worker/requirements.txt && pip install --upgrade "yt-dlp[default]"
 
       - name: Prepare YouTube cookies (optional)
+        shell: bash
         env:
           YOUTUBE_COOKIES_TXT: ${{ secrets.YOUTUBE_COOKIES_TXT }}
         run: |
@@ -54,8 +76,10 @@ jobs:
           fi
 
       - name: Run Rerender Worker (No Gemini AI)
+        shell: bash
         env:
           INPUT_CLIP_ID: ${{ github.event.inputs.clip_id }}
+          INPUT_MODE: ${{ github.event.inputs.mode || 'auto' }}
           YOUTUBE_COOKIES_PATH: /tmp/yt_cookies.txt
           YT_DLP_PROXY: ${{ secrets.YT_DLP_PROXY }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
@@ -74,8 +98,12 @@ jobs:
           ENABLE_FACE_TRACKING: ${{ vars.ENABLE_FACE_TRACKING || 'true' }}
           FACE_TRACKING_SAMPLE_FPS: ${{ vars.FACE_TRACKING_SAMPLE_FPS || '2.0' }}
         run: |
-          python -m worker.main_rerender --clip-id "$INPUT_CLIP_ID"
+          if [ -d "C:/bima/Projects/Python/AutoClip/.venv/Scripts" ]; then
+            export PATH="C:/bima/Projects/Python/AutoClip/.venv/Scripts:$PATH"
+          fi
+          python -m worker.main_rerender --clip-id "$INPUT_CLIP_ID" --mode "$INPUT_MODE"
 
       - name: Cleanup cookies
         if: always()
+        shell: bash
         run: rm -f /tmp/yt_cookies.txt

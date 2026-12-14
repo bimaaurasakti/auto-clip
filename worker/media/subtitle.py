@@ -271,18 +271,80 @@ def _default_whisper_model_factory(
     return WhisperModel(model_size, device=device, compute_type=compute_type)
 
 
-def transcribe_to_ass(
-    media_path: Path,
+def segments_to_dicts(segments: Sequence[SubtitleSegment]) -> list[dict[str, Any]]:
+    """Serialize SubtitleSegment objects into JSON-safe dictionaries."""
+    return [
+        {
+            "start": round(float(seg.start), 3),
+            "end": round(float(seg.end), 3),
+            "words": [
+                {
+                    "word": w.word,
+                    "start": round(float(w.start), 3),
+                    "end": round(float(w.end), 3),
+                }
+                for w in seg.words
+                if w.word.strip()
+            ],
+        }
+        for seg in segments
+        if seg.words
+    ]
+
+
+def dicts_to_segments(raw_segments: Sequence[dict[str, Any]]) -> list[SubtitleSegment]:
+    """Deserialize JSON dictionaries into SubtitleSegment objects."""
+    parsed: list[SubtitleSegment] = []
+    for item in raw_segments:
+        if not isinstance(item, dict):
+            continue
+        raw_words = item.get("words") or []
+        words: list[WordTiming] = []
+        for w in raw_words:
+            if not isinstance(w, dict):
+                continue
+            text = str(w.get("word") or "").strip()
+            if not text:
+                continue
+            w_start = max(0.0, float(w.get("start", item.get("start", 0.0))))
+            w_end = max(w_start + 0.02, float(w.get("end", w_start + 0.1)))
+            words.append(WordTiming(word=text, start=w_start, end=w_end))
+        if words:
+            seg_start = max(0.0, float(item.get("start", words[0].start)))
+            seg_end = max(seg_start + 0.02, float(item.get("end", words[-1].end)))
+            parsed.append(SubtitleSegment(start=seg_start, end=seg_end, words=words))
+    return parsed
+
+
+def write_ass_from_segments(
+    segments: Sequence[SubtitleSegment],
     output_ass_path: Path,
+    *,
+    style: str = "viral",
+) -> Path | None:
+    """Render SubtitleSegment objects to an .ass subtitle file."""
+    if not segments:
+        return None
+    normalized_style = (style or "karaoke").strip().lower()
+    if normalized_style == "viral":
+        ass_content = build_viral_single_word_ass(segments)
+    else:
+        ass_content = build_karaoke_ass(segments)
+    output_ass_path.parent.mkdir(parents=True, exist_ok=True)
+    output_ass_path.write_text(ass_content, encoding="utf-8")
+    return output_ass_path
+
+
+def transcribe_segments(
+    media_path: Path,
     *,
     model_size: str = "small",
     device: str = "cpu",
     compute_type: str = "int8",
     language: str | None = None,
-    style: str = "karaoke",
     model_factory: Callable[..., Any] | None = None,
-) -> Path | None:
-    """Transcribe media with faster-whisper word timestamps and write an ASS subtitle file."""
+) -> list[SubtitleSegment]:
+    """Transcribe media with faster-whisper word timestamps and return SubtitleSegments."""
     factory = model_factory or _default_whisper_model_factory
     model = factory(model_size=model_size, device=device, compute_type=compute_type)
 
@@ -313,18 +375,72 @@ def transcribe_to_ass(
                     words=words,
                 )
             )
+    return parsed_segments
 
-    if not parsed_segments:
-        return None
 
-    normalized_style = (style or "karaoke").strip().lower()
-    if normalized_style == "viral":
-        ass_content = build_viral_single_word_ass(parsed_segments)
-    else:
-        ass_content = build_karaoke_ass(parsed_segments)
-    output_ass_path.parent.mkdir(parents=True, exist_ok=True)
-    output_ass_path.write_text(ass_content, encoding="utf-8")
-    return output_ass_path
+def transcribe_to_ass(
+    media_path: Path,
+    output_ass_path: Path,
+    *,
+    model_size: str = "small",
+    device: str = "cpu",
+    compute_type: str = "int8",
+    language: str | None = None,
+    style: str = "karaoke",
+    model_factory: Callable[..., Any] | None = None,
+) -> Path | None:
+    """Transcribe media with faster-whisper word timestamps and write an ASS subtitle file."""
+    parsed_segments = transcribe_segments(
+        media_path,
+        model_size=model_size,
+        device=device,
+        compute_type=compute_type,
+        language=language,
+        model_factory=model_factory,
+    )
+    return write_ass_from_segments(parsed_segments, output_ass_path, style=style)
+
+
+def generate_clip_subtitles_with_segments(
+    source_path: Path,
+    work_dir: Path,
+    *,
+    clip_start_sec: float,
+    clip_end_sec: float,
+    source_offset_sec: float = 0.0,
+    enabled: bool = True,
+    model_size: str = "small",
+    device: str = "cpu",
+    compute_type: str = "int8",
+    style: str = "viral",
+    model_factory: Callable[..., Any] | None = None,
+) -> tuple[Path | None, list[dict[str, Any]]]:
+    """Extract clip audio, transcribe segments, write .ass, and return (ass_path, segments_dicts)."""
+    if not enabled:
+        return None, []
+    try:
+        wav_path = work_dir / "audio.wav"
+        extract_clip_audio(
+            source_path,
+            wav_path,
+            clip_start_sec=clip_start_sec,
+            clip_end_sec=clip_end_sec,
+            source_offset_sec=source_offset_sec,
+        )
+        segments = transcribe_segments(
+            wav_path,
+            model_size=model_size,
+            device=device,
+            compute_type=compute_type,
+            model_factory=model_factory,
+        )
+        if not segments:
+            return None, []
+        ass_path = work_dir / "subtitles.ass"
+        written = write_ass_from_segments(segments, ass_path, style=style)
+        return written, segments_to_dicts(segments)
+    except Exception:  # noqa: BLE001
+        return None, []
 
 
 def generate_clip_subtitles_best_effort(

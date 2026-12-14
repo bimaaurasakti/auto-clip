@@ -104,7 +104,9 @@ function makeClipRow(
     start_time: overrides.start_time ?? 12,
     end_time: overrides.end_time ?? 44,
     r2_object_key: overrides.r2_object_key ?? `clips/${overrides.id}.mp4`,
+    clean_r2_object_key: overrides.clean_r2_object_key ?? null,
     video_url: overrides.video_url ?? `https://cdn.example.com/clips/${overrides.id}.mp4`,
+    subtitle_segments: overrides.subtitle_segments ?? [],
     hook_text: overrides.hook_text ?? "Hook pembuka",
     yt_title: overrides.yt_title ?? "Judul Awal #Shorts",
     yt_description: overrides.yt_description ?? "Deskripsi awal",
@@ -595,5 +597,123 @@ describe("Clip Validation Actions API (/api/clips/[id]/approve & /api/clips/[id]
       instagram: { status: "SCHEDULED", scheduled_for: "2026-12-11T13:00:00.000Z" },
     });
     expect(triggerPublishMock).toHaveBeenCalledTimes(1);
+  });
+
+  it("POST /api/clips/[id]/subtitle validates segments, updates DB, dispatches subtitle_only workflow, and rolls back on GitHub error", async () => {
+    const initialSegments = [
+      {
+        start: 0.1,
+        end: 1.0,
+        words: [{ word: "Awal", start: 0.1, end: 1.0 }],
+      },
+    ];
+    const { client, rows } = createFakeClipsClient([
+      makeClipRow({
+        id: "clip-sub-1",
+        validation_status: "PENDING_REVIEW",
+        subtitle_segments: initialSegments,
+      }),
+    ]);
+    const repo = new SupabaseWebRepository(client);
+    const triggerRerenderMock = vi.fn().mockResolvedValue({
+      ok: true,
+      message: "Dispatched",
+      ref: "main",
+      clipId: "clip-sub-1",
+    });
+
+    const handlers = createClipActionHandlers({
+      repo,
+      env: fullEnv,
+      triggerRerenderWorkflow: triggerRerenderMock,
+    });
+
+    const badRes = await handlers.subtitle(
+      new NextRequest("http://localhost:3000/api/clips/clip-sub-1/subtitle", {
+        method: "POST",
+        body: JSON.stringify({ subtitleSegments: [] }),
+      }),
+      { params: Promise.resolve({ id: "clip-sub-1" }) },
+    );
+    expect(badRes.status).toBe(400);
+    expect(triggerRerenderMock).not.toHaveBeenCalled();
+
+    const editedSegments = [
+      {
+        start: 0.1,
+        end: 1.0,
+        words: [{ word: "Perbaikan", start: 0.1, end: 1.0 }],
+      },
+    ];
+    const okRes = await handlers.subtitle(
+      new NextRequest("http://localhost:3000/api/clips/clip-sub-1/subtitle", {
+        method: "POST",
+        body: JSON.stringify({ subtitleSegments: editedSegments }),
+      }),
+      { params: Promise.resolve({ id: "clip-sub-1" }) },
+    );
+    expect(okRes.status).toBe(200);
+    const okBody = await okRes.json();
+    expect(okBody.ok).toBe(true);
+    expect(okBody.item.subtitle_segments).toEqual(editedSegments);
+    expect(triggerRerenderMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        clipId: "clip-sub-1",
+        mode: "subtitle_only",
+      }),
+    );
+
+    const failingHandlers = createClipActionHandlers({
+      repo,
+      env: fullEnv,
+      triggerRerenderWorkflow: vi
+        .fn()
+        .mockRejectedValue(new GithubTriggerApiError("Rate limited", 429)),
+    });
+    const failRes = await failingHandlers.subtitle(
+      new NextRequest("http://localhost:3000/api/clips/clip-sub-1/subtitle", {
+        method: "POST",
+        body: JSON.stringify({
+          subtitleSegments: [
+            {
+              start: 0.1,
+              end: 1.0,
+              words: [{ word: "Gagal", start: 0.1, end: 1.0 }],
+            },
+          ],
+        }),
+      }),
+      { params: Promise.resolve({ id: "clip-sub-1" }) },
+    );
+    expect(failRes.status).toBe(502);
+    expect(rows[0].subtitle_segments).toEqual(editedSegments);
+  });
+
+  it("POST /api/clips/[id]/reject also deletes clean_r2_object_key when present", async () => {
+    const { client } = createFakeClipsClient([
+      makeClipRow({
+        id: "clip-rej-clean",
+        validation_status: "PENDING_REVIEW",
+        r2_object_key: "clips/vid/clip_1.mp4",
+        clean_r2_object_key: "clips/vid/clip_1_clean.mp4",
+      }),
+    ]);
+    const repo = new SupabaseWebRepository(client);
+    const deleteR2Mock = vi.fn().mockResolvedValue(undefined);
+    const handlers = createClipActionHandlers({
+      repo,
+      env: fullEnv,
+      deleteR2ObjectFn: deleteR2Mock,
+    });
+
+    const res = await handlers.reject(
+      new NextRequest("http://localhost:3000/api/clips/clip-rej-clean/reject", {
+        method: "POST",
+      }),
+      { params: Promise.resolve({ id: "clip-rej-clean" }) },
+    );
+    expect(res.status).toBe(200);
+    expect(deleteR2Mock).toHaveBeenCalledWith("clips/vid/clip_1.mp4", { env: fullEnv });
+    expect(deleteR2Mock).toHaveBeenCalledWith("clips/vid/clip_1_clean.mp4", { env: fullEnv });
   });
 });

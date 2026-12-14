@@ -203,7 +203,14 @@ function normalizeClipRow(raw: Record<string, unknown>): ClipItem {
     start_time: Number(raw.start_time),
     end_time: Number(raw.end_time),
     r2_object_key: String(raw.r2_object_key),
+    clean_r2_object_key:
+      typeof raw.clean_r2_object_key === "string"
+        ? raw.clean_r2_object_key
+        : null,
     video_url: String(raw.video_url),
+    subtitle_segments: Array.isArray(raw.subtitle_segments)
+      ? (raw.subtitle_segments as ClipItem["subtitle_segments"])
+      : [],
     hook_text: typeof raw.hook_text === "string" ? raw.hook_text : null,
     yt_title: typeof raw.yt_title === "string" ? raw.yt_title : null,
     yt_description:
