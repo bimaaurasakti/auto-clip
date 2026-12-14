@@ -137,11 +137,15 @@ def publish_tiktok_video(
         else:
             init_url = f"{TIKTOK_API_BASE}/post/publish/video/init/"
             caption = str(clip.get("tiktok_caption") or clip.get("hook_text") or "").strip()[:2200]
+            post_info: dict[str, Any] = {
+                "title": caption,
+                "privacy_level": settings.tiktok_privacy_level,
+            }
+            cover_ms = clip.get("cover_timestamp_ms")
+            if cover_ms is not None:
+                post_info["video_cover_timestamp_ms"] = max(0, int(cover_ms))
             init_body = {
-                "post_info": {
-                    "title": caption,
-                    "privacy_level": settings.tiktok_privacy_level,
-                },
+                "post_info": post_info,
                 "source_info": source_info,
             }
 

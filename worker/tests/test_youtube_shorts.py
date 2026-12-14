@@ -131,3 +131,38 @@ def test_publish_youtube_short_returns_failed_on_missing_config_or_api_error(tmp
     assert failed.status == "FAILED"
     assert failed.external_id is None
     assert "Token revoked" in (failed.error or "")
+
+
+def test_publish_youtube_short_sets_thumbnail_best_effort_without_failing_on_403(tmp_path: Path) -> None:
+    video_file = tmp_path / "clip.mp4"
+    video_file.write_bytes(b"mp4-bytes")
+    thumb_file = tmp_path / "thumb.jpg"
+    thumb_file.write_bytes(b"\xff\xd8\xff\xe0")
+    thumb_requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "oauth2.googleapis.com/token" in str(request.url):
+            return httpx.Response(200, json={"access_token": "yt-token"})
+        if "uploadType=resumable" in str(request.url):
+            return httpx.Response(200, headers={"Location": "https://upload.example.com/yt/1"})
+        if "upload.example.com/yt/1" in str(request.url):
+            return httpx.Response(200, json={"id": "yt_vid_123"})
+        if "thumbnails/set" in str(request.url):
+            thumb_requests.append(request)
+            return httpx.Response(403, json={"error": {"message": "Unverified channel"}})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        res = publish_youtube_short(
+            {"yt_title": "Test Thumb"},
+            video_path=video_file,
+            thumbnail_path=thumb_file,
+            settings=_settings(),
+            http_client=client,
+        )
+
+    assert res.status == "PUBLISHED"
+    assert res.external_id == "yt_vid_123"
+    assert len(thumb_requests) == 1
+    assert thumb_requests[0].url.params["videoId"] == "yt_vid_123"
+    assert thumb_requests[0].headers["Content-Type"] == "image/jpeg"

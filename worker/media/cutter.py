@@ -3,7 +3,9 @@ from __future__ import annotations
 import os
 import subprocess
 import textwrap
+from collections.abc import Sequence
 from pathlib import Path
+from typing import Any
 
 from worker.media.face_tracker import (
     FramingPlan,
@@ -340,4 +342,77 @@ def burn_subtitles_onto_clip(
     res = run_cmd(cmd, capture_output=True, text=True, check=False)
     if res.returncode != 0 or not output_path.exists():
         raise MediaRenderError(f"FFmpeg subtitle burn failed: {res.stderr.strip()}")
+    return output_path
+
+
+def resolve_cover_timestamp_ms(
+    subtitle_segments: Sequence[dict[str, Any]] | None,
+    *,
+    min_sec: float = 0.75,
+    fallback_sec: float = 1.0,
+    clip_duration_sec: float | None = None,
+) -> int:
+    """Pick the first subtitle timestamp after fade-in (>= min_sec), falling back to fallback_sec."""
+    chosen_sec: float | None = None
+    if subtitle_segments:
+        for seg in subtitle_segments:
+            words = seg.get("words") if isinstance(seg, dict) else None
+            if isinstance(words, list) and words:
+                for w in words:
+                    if not isinstance(w, dict):
+                        continue
+                    try:
+                        w_start = float(w.get("start", 0.0))
+                    except (TypeError, ValueError):
+                        continue
+                    if w_start >= min_sec:
+                        chosen_sec = w_start
+                        break
+                if chosen_sec is not None:
+                    break
+            if isinstance(seg, dict):
+                try:
+                    seg_start = float(seg.get("start", 0.0))
+                except (TypeError, ValueError):
+                    continue
+                if seg_start >= min_sec:
+                    chosen_sec = seg_start
+                    break
+
+    if chosen_sec is None:
+        chosen_sec = fallback_sec
+
+    ts_ms = max(0, int(round(chosen_sec * 1000)))
+    if clip_duration_sec is not None:
+        max_ms = max(0, int(round(float(clip_duration_sec) * 1000)) - 100)
+        ts_ms = min(ts_ms, max_ms)
+    return ts_ms
+
+
+def extract_thumbnail_frame(
+    video_path: Path,
+    output_path: Path,
+    *,
+    timestamp_ms: int = 1000,
+    run_cmd=subprocess.run,
+) -> Path:
+    """Extract a single JPEG cover frame from a rendered MP4 at timestamp_ms."""
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+    seek_sec = max(0.0, float(timestamp_ms) / 1000.0)
+    cmd = [
+        "ffmpeg",
+        "-y",
+        "-ss",
+        f"{seek_sec:.3f}",
+        "-i",
+        str(video_path),
+        "-frames:v",
+        "1",
+        "-q:v",
+        "2",
+        str(output_path),
+    ]
+    res = run_cmd(cmd, capture_output=True, text=True, check=False)
+    if res.returncode != 0 or not output_path.exists():
+        raise MediaRenderError(f"FFmpeg thumbnail extract failed: {res.stderr.strip()}")
     return output_path

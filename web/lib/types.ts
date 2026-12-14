@@ -90,6 +90,9 @@ export interface ClipItem {
   r2_object_key: string;
   clean_r2_object_key?: string | null;
   video_url: string;
+  thumbnail_url?: string | null;
+  thumbnail_r2_object_key?: string | null;
+  cover_timestamp_ms?: number | null;
   subtitle_segments?: SubtitleSegment[];
   hook_text: string | null;
   yt_title: string | null;

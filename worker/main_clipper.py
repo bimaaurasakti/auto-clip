@@ -17,7 +17,12 @@ from worker.ai_pipeline.stage3_curate import (
     run_stage3_curate,
 )
 from worker.config import Settings, load_settings
-from worker.media.cutter import burn_subtitles_onto_clip, cut_and_crop_clip
+from worker.media.cutter import (
+    burn_subtitles_onto_clip,
+    cut_and_crop_clip,
+    extract_thumbnail_frame,
+    resolve_cover_timestamp_ms,
+)
 from worker.media.downloader import (
     BotBlockError,
     download_clip_segment,
@@ -26,7 +31,11 @@ from worker.media.downloader import (
 )
 from worker.media.face_tracker import analyze_clip_framing_best_effort
 from worker.media.subtitle import generate_clip_subtitles_with_segments
-from worker.utils.r2_storage import R2Storage, build_clip_object_key
+from worker.utils.r2_storage import (
+    R2Storage,
+    build_clip_object_key,
+    build_clip_thumbnail_key,
+)
 from worker.utils.retry import RateLimitExhaustedError
 from worker.utils.supabase_client import SupabaseRepository
 from worker.utils.telegram_bot import send_clip_preview
@@ -189,6 +198,7 @@ def run_local_clipper(
     download_fn=download_clip_segment,
     cut_fn=cut_and_crop_clip,
     face_track_fn=analyze_clip_framing_best_effort,
+    thumb_fn=extract_thumbnail_frame,
 ) -> dict[str, Any]:
     """Execute the Fase 1 end-to-end clipping pipeline locally for a single YouTube URL."""
     client = genai_client or genai.Client(api_key=settings.gemini_api_key)
@@ -240,6 +250,7 @@ def run_cloud_clipper(
     download_fn=download_clip_segment,
     cut_fn=cut_and_crop_clip,
     face_track_fn=analyze_clip_framing_best_effort,
+    thumb_fn=extract_thumbnail_frame,
 ) -> dict[str, Any]:
     """Execute the cloud worker: claim FIFO queue item, render clips, upload to R2, persist to Supabase."""
     sb_repo = repo or SupabaseRepository.from_settings(settings)
@@ -313,12 +324,35 @@ def run_cloud_clipper(
                     clean_key = build_clip_object_key(ctx.youtube_video_id, clip.rank, suffix="clean")
                     clean_upload = r2_storage.upload_mp4(clean_out_path, clean_key)
                     clean_r2_key = clean_upload.object_key
+
+                cover_timestamp_ms = resolve_cover_timestamp_ms(
+                    subtitle_segments,
+                    clip_duration_sec=clip.end_time - clip.start_time,
+                )
+                thumbnail_url: str | None = None
+                thumbnail_r2_key: str | None = None
+                thumb_path = video_out_dir / f"clip_{clip.rank}_thumb.jpg"
+                try:
+                    thumb_fn(out_path, thumb_path, timestamp_ms=cover_timestamp_ms)
+                    if thumb_path.exists():
+                        thumb_key = build_clip_thumbnail_key(ctx.youtube_video_id, clip.rank)
+                        thumb_upload = r2_storage.upload_jpeg(thumb_path, thumb_key)
+                        thumbnail_url = thumb_upload.public_url
+                        thumbnail_r2_key = thumb_upload.object_key
+                except Exception as thumb_exc:  # noqa: BLE001
+                    errors.append(f"thumbnail_rank_{clip.rank}: {thumb_exc}")
+                finally:
+                    thumb_path.unlink(missing_ok=True)
+
                 clip_row = sb_repo.insert_clip(
                     queue_id=queue_id,
                     clip=clip,
                     r2_object_key=upload_res.object_key,
                     video_url=upload_res.public_url,
                     clean_r2_object_key=clean_r2_key,
+                    thumbnail_url=thumbnail_url,
+                    thumbnail_r2_object_key=thumbnail_r2_key,
+                    cover_timestamp_ms=cover_timestamp_ms,
                     subtitle_segments=subtitle_segments,
                 )
                 uploaded_clips.append(clip_row)

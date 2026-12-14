@@ -190,3 +190,19 @@ def test_download_mp4_creates_parent_and_wraps_errors(tmp_path: Path) -> None:
     )
     with pytest.raises(R2StorageError, match="NoSuchKey"):
         storage.download_mp4("clips/vid1/missing.mp4", tmp_path / "missing.mp4")
+
+
+def test_build_clip_thumbnail_key_and_upload_jpeg(tmp_path: Path) -> None:
+    from worker.utils.r2_storage import build_clip_thumbnail_key
+
+    assert build_clip_thumbnail_key("dQw4w9WgXcQ", 2) == "clips/dQw4w9WgXcQ/clip_2_thumb.jpg"
+    assert build_clip_thumbnail_key("dQw4w9WgXcQ", 2, suffix="rerender") == "clips/dQw4w9WgXcQ/clip_2_rerender_thumb.jpg"
+
+    thumb_file = tmp_path / "thumb.jpg"
+    thumb_file.write_bytes(b"\xff\xd8\xff")
+    storage, fake = _make_storage()
+
+    result = storage.upload_jpeg(thumb_file, "clips/vid1/clip_1_thumb.jpg")
+    assert result.object_key == "clips/vid1/clip_1_thumb.jpg"
+    assert result.public_url == "https://cdn.example.com/clips/vid1/clip_1_thumb.jpg"
+    assert fake.uploads[-1][3] == {"ContentType": "image/jpeg"}

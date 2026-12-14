@@ -10,7 +10,12 @@ from pathlib import Path
 from typing import Any
 
 from worker.config import Settings, load_settings
-from worker.media.cutter import burn_subtitles_onto_clip, cut_and_crop_clip
+from worker.media.cutter import (
+    burn_subtitles_onto_clip,
+    cut_and_crop_clip,
+    extract_thumbnail_frame,
+    resolve_cover_timestamp_ms,
+)
 from worker.media.downloader import download_clip_segment
 from worker.media.face_tracker import analyze_clip_framing_best_effort
 from worker.media.subtitle import (
@@ -51,6 +56,7 @@ def run_rerender_clip(
     burn_fn=burn_subtitles_onto_clip,
     subtitle_fn=transcribe_to_ass,
     face_track_fn=analyze_clip_framing_best_effort,
+    thumb_fn=extract_thumbnail_frame,
 ) -> dict[str, Any]:
     """Re-trim or re-burn subtitles on an existing clip without calling Gemini AI."""
     sb_repo = repo or SupabaseRepository.from_settings(settings)
@@ -72,6 +78,7 @@ def run_rerender_clip(
     hook_text = clip.get("hook_text")
     old_object_key = str(clip.get("r2_object_key") or "").strip()
     old_clean_key = str(clip.get("clean_r2_object_key") or "").strip()
+    old_thumbnail_key = str(clip.get("thumbnail_r2_object_key") or "").strip()
     raw_segments = clip.get("subtitle_segments") or []
     normalized_mode = (mode or "auto").strip().lower()
     if normalized_mode not in {"auto", "subtitle_only", "full"}:
@@ -197,10 +204,33 @@ def run_rerender_clip(
             effective_mode = "full"
 
         prefix = "sub" if effective_mode == "subtitle_only" else "retrim"
-        new_object_key = f"clips/{youtube_video_id}/{prefix}_{clip_id[:8]}_{int(time.time())}.mp4"
+        render_ts = int(time.time())
+        new_object_key = f"clips/{youtube_video_id}/{prefix}_{clip_id[:8]}_{render_ts}.mp4"
         upload_res = r2_storage.upload_mp4(out_path, new_object_key)
         update_payload["r2_object_key"] = upload_res.object_key
         update_payload["video_url"] = upload_res.public_url
+
+        effective_segments = update_payload.get("subtitle_segments")
+        if effective_segments is None:
+            effective_segments = raw_segments if isinstance(raw_segments, list) else []
+        cover_timestamp_ms = resolve_cover_timestamp_ms(
+            effective_segments,
+            clip_duration_sec=max(0.0, end_time - start_time),
+        )
+        update_payload["cover_timestamp_ms"] = cover_timestamp_ms
+
+        thumb_path = out_dir / f"{prefix}_{clip_id[:8]}_thumb.jpg"
+        try:
+            thumb_fn(out_path, thumb_path, timestamp_ms=cover_timestamp_ms)
+            if thumb_path.exists():
+                thumb_key = f"clips/{youtube_video_id}/{prefix}_{clip_id[:8]}_{render_ts}_thumb.jpg"
+                thumb_upload = r2_storage.upload_jpeg(thumb_path, thumb_key)
+                update_payload["thumbnail_url"] = thumb_upload.public_url
+                update_payload["thumbnail_r2_object_key"] = thumb_upload.object_key
+        except Exception as thumb_exc:  # noqa: BLE001
+            print(f"[rerender] Warning: failed to generate thumbnail: {thumb_exc}", file=sys.stderr)
+        finally:
+            thumb_path.unlink(missing_ok=True)
 
         updated = sb_repo.update_clip(clip_id, update_payload)
 
@@ -216,6 +246,13 @@ def run_rerender_clip(
                 r2_storage.delete_object(old_clean_key)
             except Exception as exc:  # noqa: BLE001
                 print(f"[rerender] Warning: failed to delete old clean R2 key '{old_clean_key}': {exc}", file=sys.stderr)
+
+        new_thumb_key = update_payload.get("thumbnail_r2_object_key")
+        if new_thumb_key and old_thumbnail_key and old_thumbnail_key != new_thumb_key:
+            try:
+                r2_storage.delete_object(old_thumbnail_key)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[rerender] Warning: failed to delete old thumbnail R2 key '{old_thumbnail_key}': {exc}", file=sys.stderr)
 
         return {
             "status": "RERENDERED",

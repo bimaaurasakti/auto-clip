@@ -140,3 +140,26 @@ def test_publish_tiktok_direct_pull_from_url_and_failure() -> None:
         )
     assert err.status == "FAILED"
     assert "Token expired" in (err.error or "")
+
+
+def test_publish_tiktok_video_direct_mode_includes_cover_timestamp_ms() -> None:
+    captured_init: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/post/publish/video/init/"):
+            captured_init.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"data": {"publish_id": "v_cov_001"}, "error": {"code": "ok"}})
+        if request.url.path.endswith("/status/fetch/"):
+            return httpx.Response(200, json={"data": {"status": "PUBLISH_COMPLETE"}, "error": {"code": "ok"}})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        res = publish_tiktok_video(
+            {"tiktok_caption": "Cover", "video_url": "https://cdn.example.com/clip.mp4", "cover_timestamp_ms": 950},
+            settings=_settings(tiktok_post_mode="direct", tiktok_upload_source="PULL_FROM_URL"),
+            http_client=client,
+            sleep_fn=lambda _: None,
+        )
+
+    assert res.status == "PUBLISHED"
+    assert captured_init[0]["post_info"]["video_cover_timestamp_ms"] == 950

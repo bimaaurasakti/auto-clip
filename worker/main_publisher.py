@@ -38,6 +38,7 @@ def _publish_single_platform(
     clip: Mapping[str, Any],
     *,
     local_video_path: Path | None,
+    local_thumbnail_path: Path | None = None,
     settings: Settings,
     youtube_fn,
     instagram_fn,
@@ -47,6 +48,13 @@ def _publish_single_platform(
         if platform == "youtube":
             if local_video_path is None:
                 return PublishPlatformResult.failed("youtube", "Missing local video file for YouTube upload.")
+            if local_thumbnail_path is not None:
+                return youtube_fn(
+                    clip,
+                    video_path=local_video_path,
+                    thumbnail_path=local_thumbnail_path,
+                    settings=settings,
+                )
             return youtube_fn(clip, video_path=local_video_path, settings=settings)
         if platform == "instagram":
             return instagram_fn(clip, settings=settings)
@@ -138,12 +146,20 @@ def run_publisher(
 
     publish_work_dir = settings.work_dir / f"publish_{clip_id}"
     local_video_path: Path | None = None
+    local_thumbnail_path: Path | None = None
+    thumb_r2_key = str(clip.get("thumbnail_r2_object_key") or "").strip()
 
     try:
         if needs_local_file:
             if not r2_key:
                 raise ValueError(f"Clip '{clip_id}' missing r2_object_key for media download.")
             local_video_path = r2_storage.download_mp4(r2_key, publish_work_dir / "clip.mp4")
+
+        if "youtube" in runnable_now and thumb_r2_key:
+            try:
+                local_thumbnail_path = r2_storage.download_mp4(thumb_r2_key, publish_work_dir / "thumb.jpg")
+            except Exception:  # noqa: BLE001
+                local_thumbnail_path = None
 
         new_results: dict[str, PublishPlatformResult] = {}
         if runnable_now:
@@ -154,6 +170,7 @@ def run_publisher(
                         platform,
                         clip_payload,
                         local_video_path=local_video_path,
+                        local_thumbnail_path=local_thumbnail_path,
                         settings=settings,
                         youtube_fn=youtube_fn,
                         instagram_fn=instagram_fn,
@@ -213,6 +230,8 @@ def run_publisher(
     cleanup_error: str | None = None
     if return_status == "PUBLISHED":
         r2_deleted, cleanup_error = _try_delete_r2(r2_storage, r2_key)
+        if thumb_r2_key:
+            _try_delete_r2(r2_storage, thumb_r2_key)
 
     return {
         "status": return_status,

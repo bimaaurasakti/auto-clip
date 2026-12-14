@@ -214,6 +214,9 @@ class _LocalFakeRepo:
         r2_object_key: str,
         video_url: str,
         clean_r2_object_key: str | None = None,
+        thumbnail_url: str | None = None,
+        thumbnail_r2_object_key: str | None = None,
+        cover_timestamp_ms: int | None = None,
         subtitle_segments: list[dict] | None = None,
     ):
         row = {
@@ -222,6 +225,9 @@ class _LocalFakeRepo:
             "r2_object_key": r2_object_key,
             "video_url": video_url,
             "clean_r2_object_key": clean_r2_object_key,
+            "thumbnail_url": thumbnail_url,
+            "thumbnail_r2_object_key": thumbnail_r2_object_key,
+            "cover_timestamp_ms": cover_timestamp_ms,
             "subtitle_segments": subtitle_segments or [],
             "validation_status": "PENDING_REVIEW",
             "yt_title": clip.yt_title,
@@ -271,6 +277,9 @@ class _LocalFakeStorage:
             object_key=object_key,
             public_url=f"https://cdn.example.com/{object_key}",
         )
+
+    def upload_jpeg(self, file_path: Path, object_key: str):
+        return self.upload_mp4(file_path, object_key)
 
 
 def test_run_cloud_clipper_returns_idle_when_queue_empty(tmp_path: Path) -> None:
@@ -544,3 +553,60 @@ def test_run_cloud_clipper_injects_few_shot_examples_and_framing_plan(tmp_path: 
     assert captured_stage3_kwargs["negative_examples"][0]["hook_text"] == "Weak Generic Hook"
     assert captured_stage3_kwargs["negative_examples"][0]["signal"] == "REJECTED_BY_ADMIN"
     assert captured_cut_kwargs["framing_plan"] == expected_plan
+
+
+def test_run_cloud_clipper_generates_and_uploads_thumbnail_metadata(tmp_path: Path) -> None:
+    from worker.main_clipper import run_cloud_clipper
+
+    settings = _make_cloud_settings(tmp_path)
+    repo = _LocalFakeRepo(
+        [
+            {
+                "id": "q-thumb",
+                "youtube_url": "https://www.youtube.com/watch?v=vid1",
+                "youtube_video_id": "vid1",
+                "queue_order": 1,
+                "status": "QUEUED",
+                "retry_count": 0,
+            }
+        ]
+    )
+    storage = _LocalFakeStorage()
+    ctx, s1, s2, s3 = _sample_stage_outputs()
+
+    def fake_download(url, start_sec, end_sec, output_dir, **kwargs):
+        p = output_dir / f"seg_{int(start_sec)}.mp4"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"src")
+        return p, start_sec, end_sec
+
+    def fake_cut(src, out, **kwargs):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"mp4-binary")
+        return out
+
+    def fake_thumb(video_path: Path, thumb_path: Path, *, timestamp_ms: int):
+        thumb_path.parent.mkdir(parents=True, exist_ok=True)
+        thumb_path.write_bytes(b"\xff\xd8\xff")
+        return thumb_path
+
+    result = run_cloud_clipper(
+        settings=settings,
+        repo=repo,
+        storage=storage,
+        genai_client=object(),
+        fetch_context_fn=lambda *a, **k: ctx,
+        stage1_fn=lambda *a, **k: s1,
+        stage2_fn=lambda *a, **k: s2,
+        stage3_fn=lambda *a, **k: s3,
+        download_fn=fake_download,
+        cut_fn=fake_cut,
+        thumb_fn=fake_thumb,
+    )
+
+    assert result["status"] == "COMPLETED"
+    assert len(repo.clips) == 2
+    first_clip = repo.clips[0]
+    assert first_clip["cover_timestamp_ms"] == 1000
+    assert first_clip["thumbnail_r2_object_key"] == "clips/vid1/clip_1_thumb.jpg"
+    assert first_clip["thumbnail_url"] == "https://cdn.example.com/clips/vid1/clip_1_thumb.jpg"

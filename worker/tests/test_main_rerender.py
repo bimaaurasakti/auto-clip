@@ -250,3 +250,74 @@ def test_run_rerender_clip_materializes_youtube_cookies_txt_and_cleans_up(
     assert "\r" not in seen_cookie_contents[0]
     assert ".youtube.com" in seen_cookie_contents[0]
     assert not seen_cookie_paths[0].exists()
+
+
+def test_run_rerender_clip_regenerates_thumbnail_and_cleans_old_thumb(tmp_path: Path) -> None:
+    from worker.main_rerender import run_rerender_clip
+
+    settings = _make_settings(tmp_path)
+    clip_id = "clip-thumb-uuid"
+    queue_id = "queue-uuid-3"
+
+    repo = MagicMock()
+    repo.get_clip.return_value = {
+        "id": clip_id,
+        "queue_id": queue_id,
+        "start_time": 10.0,
+        "end_time": 25.0,
+        "hook_text": "Hook",
+        "r2_object_key": "clips/abc123def45/clip_1.mp4",
+        "clean_r2_object_key": "clips/abc123def45/clip_1_clean.mp4",
+        "thumbnail_r2_object_key": "clips/abc123def45/clip_1_thumb.jpg",
+        "subtitle_segments": [
+            {"start": 0.8, "end": 1.5, "words": [{"word": "CUAN", "start": 0.9, "end": 1.4}]}
+        ],
+    }
+    repo.get_queue_item.return_value = {
+        "id": queue_id,
+        "youtube_url": "https://www.youtube.com/watch?v=abc123def45",
+        "youtube_video_id": "abc123def45",
+    }
+    repo.update_clip.return_value = {"id": clip_id}
+
+    storage = MagicMock()
+    storage.download_mp4.side_effect = lambda key, dest: (
+        dest.parent.mkdir(parents=True, exist_ok=True),
+        dest.write_bytes(b"clean-mp4"),
+        dest,
+    )[-1]
+    storage.upload_mp4.return_value = SimpleNamespace(
+        object_key="clips/abc123def45/sub_clip-thu_123.mp4",
+        public_url="https://pub-demo.r2.dev/clips/abc123def45/sub_clip-thu_123.mp4",
+    )
+    storage.upload_jpeg.return_value = SimpleNamespace(
+        object_key="clips/abc123def45/sub_clip-thu_123_thumb.jpg",
+        public_url="https://pub-demo.r2.dev/clips/abc123def45/sub_clip-thu_123_thumb.jpg",
+    )
+
+    def fake_burn(clean_p: Path, out_p: Path, ass_p: Path) -> Path:
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes(b"burned-mp4")
+        return out_p
+
+    def fake_thumb(video_p: Path, thumb_p: Path, *, timestamp_ms: int) -> Path:
+        assert timestamp_ms == 900
+        thumb_p.parent.mkdir(parents=True, exist_ok=True)
+        thumb_p.write_bytes(b"\xff\xd8\xff")
+        return thumb_p
+
+    run_rerender_clip(
+        clip_id,
+        mode="subtitle_only",
+        settings=settings,
+        repo=repo,
+        storage=storage,
+        burn_fn=fake_burn,
+        thumb_fn=fake_thumb,
+    )
+
+    update_payload = repo.update_clip.call_args[0][1]
+    assert update_payload["cover_timestamp_ms"] == 900
+    assert update_payload["thumbnail_r2_object_key"] == "clips/abc123def45/sub_clip-thu_123_thumb.jpg"
+    assert update_payload["thumbnail_url"] == "https://pub-demo.r2.dev/clips/abc123def45/sub_clip-thu_123_thumb.jpg"
+    storage.delete_object.assert_any_call("clips/abc123def45/clip_1_thumb.jpg")

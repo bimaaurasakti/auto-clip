@@ -286,3 +286,44 @@ def test_drawtext_filters_include_escaped_fontfile_when_provided(tmp_path: Path)
     assert hook is not None
     assert "fontfile='" in hook
     assert "arial.ttf" in hook
+
+
+def test_resolve_cover_timestamp_ms_picks_first_post_fade_word_and_clamps() -> None:
+    from worker.media.cutter import resolve_cover_timestamp_ms
+
+    segments = [
+        {
+            "start": 0.1,
+            "end": 1.4,
+            "words": [
+                {"word": "BISA", "start": 0.1, "end": 0.5},
+                {"word": "CUAN", "start": 0.85, "end": 1.4},
+            ],
+        }
+    ]
+    assert resolve_cover_timestamp_ms(segments, clip_duration_sec=10.0) == 850
+    assert resolve_cover_timestamp_ms([], clip_duration_sec=10.0) == 1000
+    assert resolve_cover_timestamp_ms([], clip_duration_sec=0.6) == 500
+
+
+def test_extract_thumbnail_frame_invokes_ffmpeg_with_seek_and_jpeg_flags(tmp_path: Path) -> None:
+    import subprocess
+    from worker.media.cutter import extract_thumbnail_frame
+
+    mp4 = tmp_path / "clip.mp4"
+    mp4.write_bytes(b"mp4")
+    thumb = tmp_path / "thumb.jpg"
+    captured: list[list[str]] = []
+
+    def fake_run(cmd, **_kwargs):
+        captured.append(cmd)
+        thumb.write_bytes(b"\xff\xd8\xff")
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    res = extract_thumbnail_frame(mp4, thumb, timestamp_ms=1250, run_cmd=fake_run)
+    assert res == thumb
+    assert len(captured) == 1
+    cmd = captured[0]
+    assert cmd[cmd.index("-ss") + 1] == "1.250"
+    assert "-frames:v" in cmd and cmd[cmd.index("-frames:v") + 1] == "1"
+    assert str(thumb) == cmd[-1]

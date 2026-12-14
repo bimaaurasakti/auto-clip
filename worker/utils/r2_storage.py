@@ -24,13 +24,26 @@ class R2UploadResult:
     public_url: str
 
 
-def build_clip_object_key(video_id: str, clip_rank: int, *, suffix: str = "") -> str:
-    """Build a deterministic Cloudflare R2 object key for a rendered MP4 clip."""
+def build_clip_object_key(
+    video_id: str,
+    clip_rank: int,
+    *,
+    suffix: str = "",
+    ext: str = ".mp4",
+) -> str:
+    """Build a deterministic Cloudflare R2 object key for a rendered clip asset."""
     clean_vid = video_id.strip()
     if not clean_vid:
         raise ValueError("video_id must not be empty.")
     clean_suffix = f"_{suffix.strip()}" if suffix.strip() else ""
-    return f"clips/{clean_vid}/clip_{clip_rank}{clean_suffix}.mp4"
+    clean_ext = ext if ext.startswith(".") else f".{ext}"
+    return f"clips/{clean_vid}/clip_{clip_rank}{clean_suffix}{clean_ext}"
+
+
+def build_clip_thumbnail_key(video_id: str, clip_rank: int, *, suffix: str = "") -> str:
+    """Build a deterministic Cloudflare R2 object key for a clip's JPEG thumbnail."""
+    thumb_suffix = f"{suffix.strip()}_thumb" if suffix.strip() else "thumb"
+    return build_clip_object_key(video_id, clip_rank, suffix=thumb_suffix, ext=".jpg")
 
 
 def _normalize_key(object_key: str) -> str:
@@ -113,6 +126,10 @@ class R2Storage:
             object_key=normalized,
             public_url=self.get_public_url(normalized),
         )
+
+    def upload_jpeg(self, file_path: Path, object_key: str) -> R2UploadResult:
+        """Upload a local JPEG thumbnail to Cloudflare R2 and return its key and public URL."""
+        return self.upload_mp4(file_path, object_key, content_type="image/jpeg")
 
     def download_mp4(self, object_key: str, dest_path: Path) -> Path:
         """Download an MP4 object from Cloudflare R2 to a local path."""

@@ -604,6 +604,7 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
           <video
             ref={videoRef}
             src={currentClip.video_url}
+            poster={currentClip.thumbnail_url ?? undefined}
             controls
             preload="metadata"
             playsInline

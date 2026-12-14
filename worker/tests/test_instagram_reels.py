@@ -99,3 +99,30 @@ def test_publish_instagram_reel_fails_on_container_error_and_timeout() -> None:
         )
     assert timed_out.status == "FAILED"
     assert "timed out" in (timed_out.error or "").lower()
+
+
+def test_publish_instagram_reel_includes_thumb_offset_when_cover_timestamp_present() -> None:
+    captured_form: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/media"):
+            captured_form.append(request.content.decode("utf-8"))
+            return httpx.Response(200, json={"id": "creation_cov"})
+        if request.url.path.endswith("/creation_cov"):
+            return httpx.Response(200, json={"status_code": "FINISHED"})
+        if request.url.path.endswith("/media_publish"):
+            return httpx.Response(200, json={"id": "media_cov"})
+        if request.url.path.endswith("/media_cov"):
+            return httpx.Response(200, json={"permalink": "https://www.instagram.com/reel/cov/"})
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        res = publish_instagram_reel(
+            {"video_url": "https://cdn.example.com/clip.mp4", "ig_caption": "Cap", "cover_timestamp_ms": 1100},
+            settings=_settings(),
+            http_client=client,
+            sleep_fn=lambda _: None,
+        )
+
+    assert res.status == "PUBLISHED"
+    assert "thumb_offset=1100" in captured_form[0]

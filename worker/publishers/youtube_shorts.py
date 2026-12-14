@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sys
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ YOUTUBE_RESUMABLE_UPLOAD_URL = (
     "https://www.googleapis.com/upload/youtube/v3/videos"
     "?uploadType=resumable&part=snippet,status"
 )
+YOUTUBE_THUMBNAIL_SET_URL = "https://www.googleapis.com/upload/youtube/v3/thumbnails/set"
 VALID_PRIVACY_STATUSES = {"private", "unlisted", "public"}
 
 
@@ -57,6 +59,7 @@ def publish_youtube_short(
     *,
     video_path: Path,
     settings: Settings,
+    thumbnail_path: Path | None = None,
     http_client: httpx.Client | None = None,
 ) -> PublishPlatformResult:
     """Upload a vertical MP4 clip to YouTube Shorts using OAuth2 refresh + resumable upload."""
@@ -145,6 +148,28 @@ def publish_youtube_short(
                     "youtube",
                     "YouTube upload succeeded without returning a video id.",
                 )
+
+            if thumbnail_path is not None and thumbnail_path.exists() and thumbnail_path.is_file():
+                thumb_bytes = thumbnail_path.read_bytes()
+                if thumb_bytes:
+                    try:
+                        thumb_resp = client.post(
+                            YOUTUBE_THUMBNAIL_SET_URL,
+                            params={"videoId": str(video_id)},
+                            headers={
+                                "Authorization": f"Bearer {access_token}",
+                                "Content-Type": "image/jpeg",
+                                "Content-Length": str(len(thumb_bytes)),
+                            },
+                            content=thumb_bytes,
+                        )
+                        if thumb_resp.status_code >= 400:
+                            print(
+                                f"[youtube] Warning: thumbnails.set skipped ({extract_http_error(thumb_resp)})",
+                                file=sys.stderr,
+                            )
+                    except Exception as thumb_exc:  # noqa: BLE001
+                        print(f"[youtube] Warning: thumbnails.set failed: {thumb_exc}", file=sys.stderr)
 
             return PublishPlatformResult.success(
                 "youtube",

@@ -40,15 +40,19 @@ def publish_instagram_reel(
 
     try:
         with http_client_scope(http_client, timeout=60.0) as client:
+            media_payload: dict[str, Any] = {
+                "media_type": "REELS",
+                "video_url": video_url,
+                "caption": caption,
+                "share_to_feed": "true",
+                "access_token": access_token,
+            }
+            cover_ms = clip.get("cover_timestamp_ms")
+            if cover_ms is not None:
+                media_payload["thumb_offset"] = str(max(0, int(cover_ms)))
             create_resp = client.post(
                 f"{base_url}/{ig_user_id}/media",
-                data={
-                    "media_type": "REELS",
-                    "video_url": video_url,
-                    "caption": caption,
-                    "share_to_feed": "true",
-                    "access_token": access_token,
-                },
+                data=media_payload,
             )
             if create_resp.status_code >= 400:
                 return PublishPlatformResult.failed(

@@ -256,6 +256,9 @@ class SupabaseRepository:
         r2_object_key: str,
         video_url: str,
         clean_r2_object_key: str | None = None,
+        thumbnail_url: str | None = None,
+        thumbnail_r2_object_key: str | None = None,
+        cover_timestamp_ms: int | None = None,
         subtitle_segments: Sequence[dict[str, Any]] | None = None,
         validation_status: str = "PENDING_REVIEW",
         target_platforms: Sequence[str] | None = None,
@@ -278,6 +281,12 @@ class SupabaseRepository:
         }
         if clean_r2_object_key is not None:
             payload["clean_r2_object_key"] = clean_r2_object_key
+        if thumbnail_url is not None:
+            payload["thumbnail_url"] = thumbnail_url
+        if thumbnail_r2_object_key is not None:
+            payload["thumbnail_r2_object_key"] = thumbnail_r2_object_key
+        if cover_timestamp_ms is not None:
+            payload["cover_timestamp_ms"] = cover_timestamp_ms
         return self.insert_clip_record(payload)
 
     def insert_clip_record(self, payload: dict[str, Any]) -> dict[str, Any]:
