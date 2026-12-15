@@ -175,3 +175,7 @@ def test_yt_dlp_workflows_configure_deno_and_default_ejs_extras() -> None:
         assert "brainicism/bgutil-ytdlp-pot-provider" in wf_text, f"{wf_name} missing bgutil-provider"
         assert "YT_DLP_POT_BASE_URL" in wf_text, f"{wf_name} missing YT_DLP_POT_BASE_URL"
         assert "docker rm -f bgutil-provider" in wf_text, f"{wf_name} missing bgutil-provider cleanup"
+
+    daily_text = Path(".github/workflows/daily_clipper.yml").read_text(encoding="utf-8")
+    assert "cloudflare-warp" in daily_text
+    assert "WARP_PROXY" in daily_text
