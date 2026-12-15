@@ -86,6 +86,13 @@ def _proxy_args(proxy_url: str | None) -> list[str]:
     return []
 
 
+def _pot_args(pot_base_url: str | None = None) -> list[str]:
+    resolved = (pot_base_url if pot_base_url is not None else os.getenv("YT_DLP_POT_BASE_URL", "")).strip()
+    if resolved:
+        return ["--extractor-args", f"youtubepot-bgutilhttp:base_url={resolved}"]
+    return []
+
+
 def _build_bot_block_message(stderr: str, *, cookies_used: bool, cookies_invalid: bool) -> str:
     base = stderr.strip()
     if cookies_invalid:
@@ -110,12 +117,13 @@ def _run_yt_dlp_with_cookie_fallback(
     *,
     cookies_path: Path | None,
     proxy_url: str | None,
+    pot_base_url: str | None = None,
     run_cmd: Callable[..., Any],
 ) -> tuple[Any, bool, bool]:
     """Run yt-dlp and retry once without cookies if YouTube reports rotated/invalid cookies."""
     cookie_args = _cookie_args(cookies_path)
-    proxy_args = _proxy_args(proxy_url)
-    res = run_cmd(build_cmd(cookie_args, proxy_args), capture_output=True, text=True, check=False)
+    base_extra = [*_proxy_args(proxy_url), *_pot_args(pot_base_url)]
+    res = run_cmd(build_cmd(cookie_args, base_extra), capture_output=True, text=True, check=False)
 
     cookies_used = bool(cookie_args)
     cookies_invalid = cookies_used and _is_cookies_invalid(res.stderr or "")
@@ -124,7 +132,7 @@ def _run_yt_dlp_with_cookie_fallback(
             "[downloader] Warning: YouTube cookies are invalid or rotated; retrying without --cookies.",
             file=sys.stderr,
         )
-        retry_extra = [*proxy_args, "--extractor-args", "youtube:player_client=android_vr,web"]
+        retry_extra = [*base_extra, "--extractor-args", "youtube:player_client=android_vr,web"]
         res = run_cmd(build_cmd([], retry_extra), capture_output=True, text=True, check=False)
 
     return res, cookies_used, cookies_invalid
@@ -194,6 +202,7 @@ def fetch_video_context(
         "-o", str(sub_prefix),
         *sub_cookie_args,
         *_proxy_args(proxy_url),
+        *_pot_args(),
         youtube_url,
     ]
     run_cmd(sub_cmd, capture_output=True, text=True, check=False)

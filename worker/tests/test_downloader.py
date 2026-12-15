@@ -219,3 +219,30 @@ def test_fetch_video_context_retries_without_invalid_cookies_and_passes_proxy(
     assert "--cookies" in calls[0]
     assert "--cookies" not in calls[1]
 
+
+def test_download_clip_segment_passes_pot_base_url_from_env(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("YT_DLP_POT_BASE_URL", "http://127.0.0.1:4416")
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        out_idx = cmd.index("-o") + 1
+        out_path = Path(cmd[out_idx].replace("%(ext)s", "mp4"))
+        out_path.write_bytes(b"fake-mp4")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    path, _, _ = download_clip_segment(
+        "https://www.youtube.com/watch?v=abc",
+        start_sec=10.0,
+        end_sec=20.0,
+        output_dir=tmp_path,
+        run_cmd=fake_run,
+    )
+
+    assert path.exists()
+    assert "--extractor-args" in calls[0]
+    pot_idx = calls[0].index("--extractor-args")
+    assert calls[0][pot_idx + 1] == "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416"
+

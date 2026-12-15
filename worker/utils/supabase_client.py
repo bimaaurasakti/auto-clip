@@ -56,38 +56,26 @@ class SupabaseRepository:
     def pick_next_queue_item(
         self,
         *,
-        retry_cooldown_hours: int = 12,
+        retry_cooldown_hours: int = 0,
         max_retries: int = 3,
         now: datetime | None = None,
     ) -> dict[str, Any] | None:
-        """Select the next eligible video_queue row in FIFO order per Spec Section 3.3."""
-        current = _utc_now(now)
-        cutoff_iso = (current - timedelta(hours=retry_cooldown_hours)).isoformat()
+        """Select the next eligible video_queue row in strict FIFO order without skipping retries."""
+        del retry_cooldown_hours, now
 
         def _query() -> dict[str, Any] | None:
-            queued_resp = (
+            resp = (
                 self._client.table("video_queue")
                 .select("*")
-                .eq("status", "QUEUED")
+                .in_("status", ["QUEUED", "RETRY_TOMORROW"])
                 .order("queue_order", desc=False)
-                .limit(1)
                 .execute()
             )
-            if queued_resp.data:
-                return queued_resp.data[0]
-
-            retry_resp = (
-                self._client.table("video_queue")
-                .select("*")
-                .eq("status", "RETRY_TOMORROW")
-                .lt("retry_count", max_retries)
-                .lt("processed_at", cutoff_iso)
-                .order("queue_order", desc=False)
-                .limit(1)
-                .execute()
-            )
-            if retry_resp.data:
-                return retry_resp.data[0]
+            for row in resp.data or []:
+                if row.get("status") == "QUEUED":
+                    return row
+                if int(row.get("retry_count") or 0) < max_retries:
+                    return row
             return None
 
         return self._run("pick_next_queue_item", _query)

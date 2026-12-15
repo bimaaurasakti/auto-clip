@@ -40,7 +40,19 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y ffmpeg fonts-roboto fonts-dejavu-core
 
       - name: Install Python dependencies
-        run: pip install -r worker/requirements.txt && pip install --upgrade "yt-dlp[default]"
+        run: pip install -r worker/requirements.txt && pip install --upgrade "yt-dlp[default]" bgutil-ytdlp-pot-provider
+
+      - name: Start YouTube PO Token provider (bgutil)
+        run: |
+          docker run --name bgutil-provider -d --init -p 127.0.0.1:4416:4416 brainicism/bgutil-ytdlp-pot-provider:latest
+          for i in $(seq 1 15); do
+            if curl -fsS http://127.0.0.1:4416/ping >/dev/null 2>&1 || nc -z 127.0.0.1 4416 >/dev/null 2>&1; then
+              echo "bgutil-provider is ready on 127.0.0.1:4416"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::warning::bgutil-provider did not respond on 127.0.0.1:4416 within 15s; continuing anyway."
 
       - name: Prepare YouTube cookies (optional)
         env:
@@ -60,6 +72,7 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           YOUTUBE_COOKIES_PATH: /tmp/yt_cookies.txt
           YT_DLP_PROXY: ${{ secrets.YT_DLP_PROXY }}
+          YT_DLP_POT_BASE_URL: http://127.0.0.1:4416
           INPUT_YOUTUBE_URL: ${{ github.event.inputs.youtube_url }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -93,3 +106,7 @@ jobs:
       - name: Cleanup cookies
         if: always()
         run: rm -f /tmp/yt_cookies.txt
+
+      - name: Cleanup PO Token provider
+        if: always()
+        run: docker rm -f bgutil-provider || true

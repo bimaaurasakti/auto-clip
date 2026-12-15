@@ -123,12 +123,12 @@ class FakeSupabaseClient:
         return InMemoryTableQuery(self.tables[name])
 
 
-def test_pick_and_claim_next_queue_item_respects_fifo_and_retry_cooldown() -> None:
+def test_pick_and_claim_next_queue_item_respects_strict_fifo_without_skipping_retries() -> None:
     fake = FakeSupabaseClient()
     now = datetime(2026, 12, 7, 12, 0, tzinfo=timezone.utc)
     fake.tables["video_queue"] = [
         {
-            "id": "q-retry-too-soon",
+            "id": "q-retry-first",
             "youtube_url": "https://youtu.be/aaa",
             "youtube_video_id": "aaa",
             "queue_order": 1,
@@ -166,35 +166,24 @@ def test_pick_and_claim_next_queue_item_respects_fifo_and_retry_cooldown() -> No
     ]
     repo = SupabaseRepository(fake)
 
+    # Strict FIFO: q-retry-first (queue_order=1) must be retried before moving to q-queued-1 (queue_order=3)
     claimed = repo.claim_next_queue_item(now=now)
     assert claimed is not None
-    assert claimed["id"] == "q-queued-1"
+    assert claimed["id"] == "q-retry-first"
     assert claimed["status"] == "PROCESSING"
 
-    # Next claim gets q-queued-2
+    # Next claim skips q-retry-exhausted (retry_count >= 3) and picks q-queued-1 (queue_order=3)
     claimed2 = repo.claim_next_queue_item(now=now)
     assert claimed2 is not None
-    assert claimed2["id"] == "q-queued-2"
+    assert claimed2["id"] == "q-queued-1"
 
-    # Now only q-retry-too-soon and q-retry-exhausted remain -> neither eligible
-    assert repo.claim_next_queue_item(now=now) is None
-
-    # Make an eligible RETRY_TOMORROW item (>12h old and retry_count < 3)
-    fake.tables["video_queue"].append(
-        {
-            "id": "q-retry-ready",
-            "youtube_url": "https://youtu.be/eee",
-            "youtube_video_id": "eee",
-            "queue_order": 5,
-            "status": "RETRY_TOMORROW",
-            "retry_count": 2,
-            "processed_at": (now - timedelta(hours=13)).isoformat(),
-        }
-    )
+    # Next claim gets q-queued-2 (queue_order=4)
     claimed3 = repo.claim_next_queue_item(now=now)
     assert claimed3 is not None
-    assert claimed3["id"] == "q-retry-ready"
-    assert claimed3["status"] == "PROCESSING"
+    assert claimed3["id"] == "q-queued-2"
+
+    # Now only q-retry-exhausted remains -> not eligible
+    assert repo.claim_next_queue_item(now=now) is None
 
 
 def test_retry_or_failed_state_machine_transitions_at_max_retries() -> None:

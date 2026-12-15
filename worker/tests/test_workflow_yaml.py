@@ -165,9 +165,13 @@ def test_workflows_never_reference_secrets_in_if_expressions() -> None:
 def test_yt_dlp_workflows_configure_deno_and_default_ejs_extras() -> None:
     reqs = Path("worker/requirements.txt").read_text(encoding="utf-8")
     assert "yt-dlp[default]" in reqs
+    assert "bgutil-ytdlp-pot-provider" in reqs
 
     for wf_name in ("daily_clipper.yml", "rerender_clip.yml"):
         wf_text = Path(f".github/workflows/{wf_name}").read_text(encoding="utf-8")
         assert "denoland/setup-deno@v2" in wf_text, f"{wf_name} missing setup-deno"
         assert 'pip install --upgrade "yt-dlp[default]"' in wf_text, f"{wf_name} missing yt-dlp upgrade"
         assert "YT_DLP_PROXY" in wf_text, f"{wf_name} missing YT_DLP_PROXY"
+        assert "brainicism/bgutil-ytdlp-pot-provider" in wf_text, f"{wf_name} missing bgutil-provider"
+        assert "YT_DLP_POT_BASE_URL" in wf_text, f"{wf_name} missing YT_DLP_POT_BASE_URL"
+        assert "docker rm -f bgutil-provider" in wf_text, f"{wf_name} missing bgutil-provider cleanup"
