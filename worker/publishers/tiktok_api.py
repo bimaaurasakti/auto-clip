@@ -16,8 +16,63 @@ from worker.publishers.models import (
 )
 
 TIKTOK_API_BASE = "https://open.tiktokapis.com/v2"
+TIKTOK_OAUTH_TOKEN_URL = f"{TIKTOK_API_BASE}/oauth/token/"
 SINGLE_CHUNK_MAX_BYTES = 64 * 1024 * 1024
 MULTI_CHUNK_SIZE_BYTES = 10 * 1024 * 1024
+
+
+def refresh_tiktok_access_token(
+    client: httpx.Client,
+    *,
+    client_key: str,
+    client_secret: str,
+    refresh_token: str,
+) -> str:
+    """Exchange a TikTok OAuth2 refresh_token for a fresh access_token."""
+    resp = client.post(
+        TIKTOK_OAUTH_TOKEN_URL,
+        headers={"Content-Type": "application/x-www-form-urlencoded"},
+        data={
+            "client_key": client_key,
+            "client_secret": client_secret,
+            "grant_type": "refresh_token",
+            "refresh_token": refresh_token,
+        },
+    )
+    if resp.status_code >= 400:
+        raise RuntimeError(f"TikTok token refresh failed ({extract_http_error(resp)})")
+    payload = resp.json()
+    if payload.get("error"):
+        err_code = payload.get("error")
+        err_desc = payload.get("error_description") or err_code
+        raise RuntimeError(f"TikTok token refresh error ({err_code}: {err_desc})")
+    access_token = str(payload.get("access_token") or "").strip()
+    if not access_token:
+        raise RuntimeError("TikTok token refresh response missing access_token.")
+    return access_token
+
+
+def resolve_tiktok_access_token(
+    settings: Settings,
+    *,
+    client: httpx.Client,
+) -> str:
+    """Return a valid TikTok access token via OAuth refresh or static fallback."""
+    if settings.has_tiktok_oauth_config:
+        assert settings.tiktok_client_key is not None
+        assert settings.tiktok_client_secret is not None
+        assert settings.tiktok_refresh_token is not None
+        return refresh_tiktok_access_token(
+            client,
+            client_key=settings.tiktok_client_key,
+            client_secret=settings.tiktok_client_secret,
+            refresh_token=settings.tiktok_refresh_token,
+        )
+    if settings.tiktok_access_token:
+        return settings.tiktok_access_token
+    raise RuntimeError(
+        "Missing TikTok credentials (TIKTOK_REFRESH_TOKEN or TIKTOK_ACCESS_TOKEN)."
+    )
 
 
 def _check_tiktok_envelope(resp: httpx.Response, step: str) -> dict[str, Any]:
@@ -110,7 +165,7 @@ def publish_tiktok_video(
     if not settings.has_tiktok_publish_config:
         return PublishPlatformResult.failed(
             "tiktok",
-            "Missing TikTok config (TIKTOK_ACCESS_TOKEN).",
+            "Missing TikTok config (TIKTOK_CLIENT_KEY/SECRET/REFRESH_TOKEN or TIKTOK_ACCESS_TOKEN).",
         )
 
     post_mode = settings.tiktok_post_mode.lower()
@@ -127,10 +182,6 @@ def publish_tiktok_video(
             video_url=video_url,
         )
 
-        headers = {
-            "Authorization": f"Bearer {settings.tiktok_access_token}",
-            "Content-Type": "application/json; charset=UTF-8",
-        }
         if post_mode == "inbox":
             init_url = f"{TIKTOK_API_BASE}/post/publish/inbox/video/init/"
             init_body: dict[str, Any] = {"source_info": source_info}
@@ -150,6 +201,11 @@ def publish_tiktok_video(
             }
 
         with http_client_scope(http_client, timeout=120.0) as client:
+            access_token = resolve_tiktok_access_token(settings, client=client)
+            headers = {
+                "Authorization": f"Bearer {access_token}",
+                "Content-Type": "application/json; charset=UTF-8",
+            }
             init_resp = client.post(init_url, headers=headers, json=init_body)
             init_payload = _check_tiktok_envelope(init_resp, "init")
             init_data = init_payload.get("data") or {}

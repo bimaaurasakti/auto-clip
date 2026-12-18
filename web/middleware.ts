@@ -5,6 +5,9 @@ import { type WebEnv, getWebEnv } from "@/lib/env";
 function isPublicPath(pathname: string): boolean {
   return (
     pathname === "/login" ||
+    pathname === "/terms" ||
+    pathname === "/privacy" ||
+    pathname === "/tiktok/callback" ||
     pathname === "/api/auth/login" ||
     pathname === "/favicon.ico" ||
     pathname === "/_next" ||

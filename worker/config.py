@@ -36,6 +36,9 @@ class Settings:
     ig_graph_base_url: str = "https://graph.facebook.com/v21.0"
     ig_poll_interval_sec: int = 5
     ig_poll_timeout_sec: int = 180
+    tiktok_client_key: str | None = None
+    tiktok_client_secret: str | None = None
+    tiktok_refresh_token: str | None = None
     tiktok_access_token: str | None = None
     tiktok_post_mode: str = "inbox"
     tiktok_privacy_level: str = "SELF_ONLY"
@@ -88,8 +91,16 @@ class Settings:
         return bool(self.ig_user_id and self.ig_access_token)
 
     @property
+    def has_tiktok_oauth_config(self) -> bool:
+        return bool(
+            self.tiktok_client_key
+            and self.tiktok_client_secret
+            and self.tiktok_refresh_token
+        )
+
+    @property
     def has_tiktok_publish_config(self) -> bool:
-        return bool(self.tiktok_access_token)
+        return bool(self.tiktok_access_token or self.has_tiktok_oauth_config)
 
     @property
     def has_telegram_config(self) -> bool:
@@ -163,6 +174,9 @@ def load_settings(require_gemini_key: bool = True, require_cloud: bool = False) 
         ig_graph_base_url=_env_or_default("IG_GRAPH_BASE_URL", "https://graph.facebook.com/v21.0").rstrip("/"),
         ig_poll_interval_sec=max(1, int(_env_or_default("IG_POLL_INTERVAL_SEC", "5"))),
         ig_poll_timeout_sec=max(5, int(_env_or_default("IG_POLL_TIMEOUT_SEC", "180"))),
+        tiktok_client_key=_optional_env("TIKTOK_CLIENT_KEY"),
+        tiktok_client_secret=_optional_env("TIKTOK_CLIENT_SECRET"),
+        tiktok_refresh_token=_optional_env("TIKTOK_REFRESH_TOKEN"),
         tiktok_access_token=_optional_env("TIKTOK_ACCESS_TOKEN"),
         tiktok_post_mode=_env_or_default("TIKTOK_POST_MODE", "inbox").lower(),
         tiktok_privacy_level=_env_or_default("TIKTOK_PRIVACY_LEVEL", "SELF_ONLY").upper(),

@@ -163,3 +163,43 @@ def test_publish_tiktok_video_direct_mode_includes_cover_timestamp_ms() -> None:
 
     assert res.status == "PUBLISHED"
     assert captured_init[0]["post_info"]["video_cover_timestamp_ms"] == 950
+
+
+def test_publish_tiktok_video_refreshes_access_token_when_oauth_configured() -> None:
+    seen_auth_headers: list[str] = []
+    seen_refresh_body: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v2/oauth/token/"):
+            seen_refresh_body.append(request.content.decode("utf-8"))
+            return httpx.Response(200, json={"access_token": "fresh-tt-token"})
+        if request.url.path.endswith("/post/publish/inbox/video/init/"):
+            seen_auth_headers.append(request.headers.get("Authorization", ""))
+            return httpx.Response(200, json={"data": {"publish_id": "v_ref_1"}, "error": {"code": "ok"}})
+        if request.url.path.endswith("/status/fetch/"):
+            seen_auth_headers.append(request.headers.get("Authorization", ""))
+            return httpx.Response(200, json={"data": {"status": "PUBLISH_COMPLETE"}, "error": {"code": "ok"}})
+        return httpx.Response(404)
+
+    settings = _settings(
+        tiktok_access_token=None,
+        tiktok_client_key="ck-123",
+        tiktok_client_secret="cs-456",
+        tiktok_refresh_token="rt-789",
+        tiktok_upload_source="PULL_FROM_URL",
+    )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        res = publish_tiktok_video(
+            {"tiktok_caption": "Refreshed", "video_url": "https://cdn.example.com/clip.mp4"},
+            settings=settings,
+            http_client=client,
+            sleep_fn=lambda _: None,
+        )
+
+    assert res.status == "PUBLISHED"
+    assert len(seen_refresh_body) == 1
+    assert "grant_type=refresh_token" in seen_refresh_body[0]
+    assert "refresh_token=rt-789" in seen_refresh_body[0]
+    assert seen_auth_headers == ["Bearer fresh-tt-token", "Bearer fresh-tt-token"]
+

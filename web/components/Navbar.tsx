@@ -17,12 +17,19 @@ const NAV_ITEMS = [
   { href: "/gallery", label: "Galeri", icon: FilmStrip },
 ] as const;
 
+const HIDDEN_NAVBAR_PREFIXES = [
+  "/login",
+  "/terms",
+  "/privacy",
+  "/tiktok/callback",
+] as const;
+
 export function Navbar() {
   const pathname = usePathname();
   const router = useRouter();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
-  if (pathname === "/login") {
+  if (HIDDEN_NAVBAR_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
     return null;
   }
 

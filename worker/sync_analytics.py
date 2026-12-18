@@ -10,6 +10,7 @@ import httpx
 
 from worker.config import Settings, load_settings
 from worker.publishers.models import http_client_scope
+from worker.publishers.tiktok_api import resolve_tiktok_access_token
 from worker.publishers.youtube_shorts import refresh_youtube_access_token
 from worker.utils.supabase_client import SupabaseRepository
 
@@ -121,13 +122,17 @@ def fetch_tiktok_statistics(
     if not unique_ids or not settings.has_tiktok_publish_config:
         return {}
 
-    headers = {
-        "Authorization": f"Bearer {settings.tiktok_access_token}",
-        "Content-Type": "application/json; charset=UTF-8",
-    }
     stats: dict[str, dict[str, int]] = {}
 
     with http_client_scope(http_client, timeout=30.0) as client:
+        try:
+            access_token = resolve_tiktok_access_token(settings, client=client)
+        except Exception:
+            return {}
+        headers = {
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json; charset=UTF-8",
+        }
         for idx in range(0, len(unique_ids), 20):
             batch = unique_ids[idx : idx + 20]
             try:

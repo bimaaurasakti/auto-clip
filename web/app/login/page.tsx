@@ -121,6 +121,22 @@ function LoginForm() {
             <span>{isSubmitting ? "Memverifikasi..." : "Masuk ke Studio"}</span>
           </button>
         </form>
+
+        <div className="mt-6 flex items-center justify-center gap-4 border-t border-zinc-800/80 pt-4 text-xs text-zinc-500">
+          <a
+            href="/terms"
+            className="transition-colors hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+          >
+            Terms of Service
+          </a>
+          <span aria-hidden="true">&middot;</span>
+          <a
+            href="/privacy"
+            className="transition-colors hover:text-zinc-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+          >
+            Privacy Policy
+          </a>
+        </div>
       </div>
     </div>
   );
