@@ -10,7 +10,6 @@ interface PublicLegalShellProps {
 const PUBLIC_LINKS = [
   { href: "/terms", label: "Terms of Service" },
   { href: "/privacy", label: "Privacy Policy" },
-  { href: "/tiktok/callback", label: "OAuth Callback" },
 ] as const;
 
 export function PublicLegalShell({

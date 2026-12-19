@@ -8,7 +8,7 @@ export const metadata: Metadata = {
 };
 
 const CONTACT_EMAIL =
-  process.env.NEXT_PUBLIC_CONTACT_EMAIL?.trim() || "support@autoclip.example";
+  process.env.NEXT_PUBLIC_CONTACT_EMAIL?.trim() || "timothypedia2001@gmail.com";
 
 const EFFECTIVE_DATE = "December 18, 2026";
 
@@ -48,28 +48,24 @@ export default function PrivacyPolicyPage() {
             </h2>
             <ul className="list-disc space-y-1.5 pl-5 text-zinc-300">
               <li>
-                <strong className="text-zinc-100">OAuth 2.0 Credentials:</strong> When
-                you authorize AutoClip Studio with TikTok, we process the authorization
-                code, access token, refresh token, and granted scopes solely to perform
-                the publishing and analytics actions you configure.
+                <strong className="text-zinc-100">Authorization Data:</strong> When you
+                connect your TikTok account, we process the authorization tokens and
+                approved permissions necessary to perform the publishing and analytics
+                actions you request.
               </li>
               <li>
-                <strong className="text-zinc-100">Basic Account Metadata:</strong>{" "}
-                Platform identifiers (such as TikTok{" "}
-                <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-emerald-300">
-                  open_id
-                </code>
-                ) returned during OAuth2 token exchange.
+                <strong className="text-zinc-100">Basic Account Metadata:</strong> Basic
+                platform identifiers provided during account authorization.
               </li>
               <li>
                 <strong className="text-zinc-100">Media &amp; Clip Metadata:</strong>{" "}
-                Source video URLs, rendered 9:16 video files, captions, publish status,
-                and post identifiers.
+                Source video references, processed short-form video files, captions, and
+                publishing status information.
               </li>
               <li>
                 <strong className="text-zinc-100">Performance Analytics:</strong>{" "}
-                Public engagement metrics (views, likes, comments) retrieved for clips
-                published via AutoClip Studio when analytics sync is enabled.
+                Engagement metrics (such as views, likes, and comments) for content
+                published through the Service when analytics synchronization is enabled.
               </li>
             </ul>
           </section>
@@ -81,22 +77,21 @@ export default function PrivacyPolicyPage() {
             <p>We use the collected data exclusively to:</p>
             <ul className="list-disc space-y-1.5 pl-5 text-zinc-300">
               <li>
-                Upload and publish user-approved vertical video clips to your TikTok
-                account (via TikTok Content Posting API in Inbox/Draft or Direct Post
-                mode).
+                Upload and publish user-approved short-form video content to your
+                connected TikTok account.
               </li>
               <li>
-                Refresh expired OAuth access tokens automatically using your stored
-                refresh token so scheduled publishing continues without interruption.
+                Maintain your authorized session so scheduled publishing can proceed
+                without requiring repeated sign-ins.
               </li>
               <li>
-                Display publishing status and video performance metrics inside your
-                private AutoClip Studio dashboard.
+                Provide publishing status updates and video performance summaries.
               </li>
             </ul>
             <p>
               We do <strong className="text-zinc-100">not</strong> sell, rent, or trade
-              your personal data, TikTok tokens, or video content to third parties.
+              your personal data, authorization tokens, or video content to third
+              parties.
             </p>
           </section>
 
@@ -105,16 +100,13 @@ export default function PrivacyPolicyPage() {
               4. Data Storage, Security &amp; Retention
             </h2>
             <p>
-              OAuth credentials (<code className="text-xs text-emerald-300">TIKTOK_CLIENT_KEY</code>,{" "}
-              <code className="text-xs text-emerald-300">TIKTOK_CLIENT_SECRET</code>,{" "}
-              <code className="text-xs text-emerald-300">TIKTOK_REFRESH_TOKEN</code>) are
-              stored as encrypted environment secrets in your deployment and automation
-              runner. Temporary rendered video files stored in object storage (Cloudflare
-              R2) are used solely for review and publishing delivery.
+              Authorization credentials are stored securely using access-controlled and
+              encrypted storage practices. Temporary media files processed by the Service
+              are retained only as long as needed to support review and publishing.
             </p>
             <p>
-              Admin dashboard routes are protected by authenticated HTTP-only session
-              cookies signed with HMAC-SHA256.
+              We implement appropriate administrative and technical safeguards to protect
+              your account data from unauthorized access, disclosure, or misuse.
             </p>
           </section>
 

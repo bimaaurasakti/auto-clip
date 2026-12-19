@@ -8,7 +8,7 @@ export const metadata: Metadata = {
 };
 
 const CONTACT_EMAIL =
-  process.env.NEXT_PUBLIC_CONTACT_EMAIL?.trim() || "support@autoclip.example";
+  process.env.NEXT_PUBLIC_CONTACT_EMAIL?.trim() || "timothypedia2001@gmail.com";
 
 const EFFECTIVE_DATE = "December 18, 2026";
 
@@ -60,30 +60,15 @@ export default function TermsOfServicePage() {
             </h2>
             <p>
               When you connect your TikTok account to AutoClip Studio via OAuth 2.0, you
-              authorize the Service to act on your behalf strictly within the scopes you
-              approve (such as{" "}
-              <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-emerald-300">
-                user.info.basic
-              </code>
-              ,{" "}
-              <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-emerald-300">
-                video.upload
-              </code>
-              ,{" "}
-              <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-emerald-300">
-                video.publish
-              </code>
-              , and{" "}
-              <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-emerald-300">
-                video.list
-              </code>
-              ). Your use of TikTok through AutoClip Studio remains subject to
-              TikTok&rsquo;s Terms of Service and Community Guidelines.
+              authorize the Service to access your account strictly within the
+              permissions you explicitly approve for profile identification, video
+              uploading, publishing, and viewing video performance metrics. Your use of
+              TikTok through AutoClip Studio remains subject to TikTok&rsquo;s Terms of
+              Service and Community Guidelines.
             </p>
             <p>
               You may revoke AutoClip Studio&rsquo;s access to your TikTok account at
-              any time through your TikTok account security settings or by removing your
-              stored credentials from your AutoClip Studio environment.
+              any time through your TikTok account security settings.
             </p>
           </section>
 
@@ -106,8 +91,8 @@ export default function TermsOfServicePage() {
                 and the policies of destination platforms such as TikTok.
               </li>
               <li>
-                You review and approve clips before publishing when operating in curated
-                or draft/inbox mode.
+                You review and approve content before it is published on your connected
+                accounts.
               </li>
             </ul>
           </section>
