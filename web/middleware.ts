@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import { type WebEnv, getWebEnv } from "@/lib/env";
 
+const TIKTOK_VERIFICATION_FILE_RE = /^\/tiktok[A-Za-z0-9_-]+\.txt$/;
+
 function isPublicPath(pathname: string): boolean {
   return (
     pathname === "/login" ||
@@ -11,7 +13,8 @@ function isPublicPath(pathname: string): boolean {
     pathname === "/api/auth/login" ||
     pathname === "/favicon.ico" ||
     pathname === "/_next" ||
-    pathname.startsWith("/_next/")
+    pathname.startsWith("/_next/") ||
+    TIKTOK_VERIFICATION_FILE_RE.test(pathname)
   );
 }
 
