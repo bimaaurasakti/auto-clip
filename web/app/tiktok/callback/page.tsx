@@ -1,15 +1,26 @@
 "use client";
 
-import { Suspense, useState } from "react";
+import Link from "next/link";
+import { Suspense, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import {
+  ArrowLeft,
   CheckCircle,
   Copy,
   Key,
+  SpinnerGap,
   TerminalWindow,
   WarningCircle,
 } from "@phosphor-icons/react";
 import { PublicLegalShell } from "@/components/PublicLegalShell";
+
+interface ExchangeResult {
+  openId: string | null;
+  scope: string | null;
+  expiresIn: number | null;
+  refreshExpiresIn: number | null;
+  refreshToken: string;
+}
 
 function CallbackContent() {
   const searchParams = useSearchParams();
@@ -19,9 +30,60 @@ function CallbackContent() {
   const error = searchParams.get("error");
   const errorDescription = searchParams.get("error_description");
 
-  const [copiedField, setCopiedField] = useState<"code" | "url" | null>(null);
+  const [copiedField, setCopiedField] = useState<
+    "code" | "url" | "refresh" | null
+  >(null);
+  const [exchangeState, setExchangeState] = useState<
+    "idle" | "exchanging" | "success" | "fallback"
+  >("idle");
+  const [exchangeResult, setExchangeResult] = useState<ExchangeResult | null>(
+    null,
+  );
+  const [exchangeNote, setExchangeNote] = useState<string | null>(null);
+  const attemptedRef = useRef(false);
 
-  async function copyText(value: string, field: "code" | "url") {
+  useEffect(() => {
+    if (!code || !state || error || attemptedRef.current) {
+      return;
+    }
+    attemptedRef.current = true;
+    setExchangeState("exchanging");
+
+    fetch("/api/tiktok/oauth/exchange", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ code, state }),
+    })
+      .then(async (res) => {
+        const data = (await res.json().catch(() => ({}))) as {
+          ok?: boolean;
+          error?: string;
+          openId?: string | null;
+          scope?: string | null;
+          expiresIn?: number | null;
+          refreshExpiresIn?: number | null;
+          refreshToken?: string;
+        };
+        if (res.ok && data.ok && data.refreshToken) {
+          setExchangeResult({
+            openId: data.openId ?? null,
+            scope: data.scope ?? null,
+            expiresIn: data.expiresIn ?? null,
+            refreshExpiresIn: data.refreshExpiresIn ?? null,
+            refreshToken: data.refreshToken,
+          });
+          setExchangeState("success");
+        } else {
+          setExchangeNote(data.error ?? null);
+          setExchangeState("fallback");
+        }
+      })
+      .catch(() => {
+        setExchangeState("fallback");
+      });
+  }, [code, state, error]);
+
+  async function copyText(value: string, field: "code" | "url" | "refresh") {
     try {
       await navigator.clipboard.writeText(value);
       setCopiedField(field);
@@ -44,9 +106,8 @@ function CallbackContent() {
           TikTok Authorization Callback
         </h1>
         <p className="mt-2 text-sm text-zinc-400">
-          Use this HTTPS endpoint as your Redirect URI in the TikTok Developer
-          Portal, then paste the captured authorization code into the local
-          AutoClip CLI.
+          Completes your TikTok account authorization and returns credentials
+          securely.
         </p>
       </header>
 
@@ -73,6 +134,97 @@ function CallbackContent() {
               </div>
             </div>
           </div>
+        ) : exchangeState === "exchanging" ? (
+          <div className="flex items-center gap-3 rounded-xl border border-zinc-800 bg-[#09090B] p-5 text-sm text-zinc-200">
+            <SpinnerGap
+              size={20}
+              className="animate-spin text-emerald-400"
+              aria-hidden="true"
+            />
+            <span>Exchanging authorization code securely with TikTok...</span>
+          </div>
+        ) : exchangeState === "success" && exchangeResult ? (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-sm text-emerald-200">
+              <div className="flex items-start gap-3">
+                <CheckCircle
+                  size={20}
+                  weight="bold"
+                  className="mt-0.5 shrink-0 text-emerald-400"
+                  aria-hidden="true"
+                />
+                <div>
+                  <p className="font-semibold text-emerald-100">
+                    TikTok Account Connected
+                  </p>
+                  <p className="mt-0.5 text-xs text-emerald-200/80">
+                    Save the refresh token below into your deployment environment
+                    variables and GitHub Secrets as{" "}
+                    <code className="font-mono text-emerald-300">
+                      TIKTOK_REFRESH_TOKEN
+                    </code>
+                    .
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="space-y-3 rounded-xl border border-zinc-800 bg-[#09090B] p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="inline-flex items-center gap-1.5 text-xs font-medium text-zinc-400">
+                  <Key size={14} className="text-emerald-400" aria-hidden="true" />
+                  TIKTOK_REFRESH_TOKEN
+                </span>
+                <button
+                  type="button"
+                  onClick={() =>
+                    copyText(exchangeResult.refreshToken, "refresh")
+                  }
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-300 transition-colors hover:bg-emerald-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                >
+                  <Copy size={14} aria-hidden="true" />
+                  <span>
+                    {copiedField === "refresh"
+                      ? "Copied!"
+                      : "Copy Refresh Token"}
+                  </span>
+                </button>
+              </div>
+              <pre className="overflow-x-auto rounded-lg border border-zinc-800/80 bg-[#121215] p-3 font-mono text-xs text-zinc-100">
+                {exchangeResult.refreshToken}
+              </pre>
+
+              {exchangeResult.openId && (
+                <div className="pt-1 text-xs text-zinc-400">
+                  <span className="font-medium text-zinc-300">Open ID:</span>{" "}
+                  <code className="font-mono text-zinc-200">
+                    {exchangeResult.openId}
+                  </code>
+                </div>
+              )}
+
+              {exchangeResult.scope && (
+                <div className="text-xs text-zinc-400">
+                  <span className="font-medium text-zinc-300">
+                    Granted Scopes:
+                  </span>{" "}
+                  <code className="font-mono text-emerald-300">
+                    {exchangeResult.scope}
+                  </code>
+                </div>
+              )}
+            </div>
+
+            <div>
+              <Link
+                href="/settings/tiktok"
+                className="inline-flex items-center gap-2 rounded-lg border border-zinc-700 bg-zinc-900 px-4 py-2 text-xs font-medium text-zinc-200 transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+              >
+                <ArrowLeft size={14} aria-hidden="true" />
+                <span>Back to TikTok Settings</span>
+              </Link>
+            </div>
+          </div>
         ) : code ? (
           <div className="space-y-4">
             <div className="rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4 text-sm text-emerald-200">
@@ -88,11 +240,8 @@ function CallbackContent() {
                     Authorization Code Captured
                   </p>
                   <p className="mt-0.5 text-xs text-emerald-200/80">
-                    Copy the code or full callback URL below and paste it into{" "}
-                    <code className="rounded bg-zinc-900/80 px-1.5 py-0.5 font-mono text-emerald-300">
-                      python -m worker.scripts.tiktok_auth
-                    </code>
-                    .
+                    {exchangeNote ??
+                      "Copy the code or full callback URL below to finish exchanging your token."}
                   </p>
                 </div>
               </div>
@@ -163,13 +312,15 @@ function CallbackContent() {
                   Waiting for TikTok OAuth Redirect
                 </p>
                 <p className="text-xs leading-relaxed text-zinc-400">
-                  No <code className="font-mono text-zinc-200">code</code> query
-                  parameter was found in the URL. Start the authorization flow
-                  from your terminal using:
+                  Start the connection flow from{" "}
+                  <Link
+                    href="/settings/tiktok"
+                    className="text-emerald-400 underline decoration-emerald-500/40 underline-offset-4 hover:text-emerald-300"
+                  >
+                    TikTok Settings
+                  </Link>{" "}
+                  in AutoClip Studio.
                 </p>
-                <pre className="overflow-x-auto rounded-lg border border-zinc-800 bg-[#121215] p-3 font-mono text-xs text-emerald-300">
-                  python -m worker.scripts.tiktok_auth
-                </pre>
               </div>
             </div>
           </div>

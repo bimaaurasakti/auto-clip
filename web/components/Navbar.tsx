@@ -5,6 +5,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useState } from "react";
 import {
   FilmStrip,
+  LinkSimple,
   ListNumbers,
   PlayCircle,
   Scissors,
@@ -15,6 +16,7 @@ const NAV_ITEMS = [
   { href: "/", label: "Antrean", icon: ListNumbers },
   { href: "/review", label: "Review Klip", icon: PlayCircle },
   { href: "/gallery", label: "Galeri", icon: FilmStrip },
+  { href: "/settings/tiktok", label: "TikTok", icon: LinkSimple },
 ] as const;
 
 const HIDDEN_NAVBAR_PREFIXES = [

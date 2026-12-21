@@ -15,10 +15,15 @@ export interface WebEnv {
   r2SecretAccessKey: string | null;
   r2BucketName: string | null;
   r2PublicUrl: string | null;
+  tiktokClientKey: string | null;
+  tiktokClientSecret: string | null;
+  tiktokRedirectUri: string | null;
+  tiktokScopes: string;
   hasAuth: boolean;
   hasSupabase: boolean;
   hasGithub: boolean;
   hasR2: boolean;
+  hasTiktokOauthApp: boolean;
 }
 
 function clean(value: string | undefined): string | null {
@@ -61,12 +66,20 @@ export function getWebEnv(env: NodeJS.ProcessEnv = process.env): WebEnv {
   const r2BucketName = clean(env.R2_BUCKET_NAME);
   const r2PublicUrl = cleanUrl(env.R2_PUBLIC_URL);
 
+  const tiktokClientKey = clean(env.TIKTOK_CLIENT_KEY);
+  const tiktokClientSecret = clean(env.TIKTOK_CLIENT_SECRET);
+  const tiktokRedirectUri = cleanUrl(env.TIKTOK_REDIRECT_URI);
+  const tiktokScopes =
+    clean(env.TIKTOK_SCOPES) ??
+    "user.info.basic,video.upload,video.publish,video.list";
+
   const hasAuth = Boolean(adminPassword && sessionSecret);
   const hasSupabase = Boolean(supabaseUrl && supabaseServiceRoleKey);
   const hasGithub = Boolean(githubPat && githubOwner && githubRepo);
   const hasR2 = Boolean(
     r2AccountId && r2AccessKeyId && r2SecretAccessKey && r2BucketName,
   );
+  const hasTiktokOauthApp = Boolean(tiktokClientKey && tiktokClientSecret);
 
   return {
     nodeEnv,
@@ -85,9 +98,14 @@ export function getWebEnv(env: NodeJS.ProcessEnv = process.env): WebEnv {
     r2SecretAccessKey,
     r2BucketName,
     r2PublicUrl,
+    tiktokClientKey,
+    tiktokClientSecret,
+    tiktokRedirectUri,
+    tiktokScopes,
     hasAuth,
     hasSupabase,
     hasGithub,
     hasR2,
+    hasTiktokOauthApp,
   };
 }
