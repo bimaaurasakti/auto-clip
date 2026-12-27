@@ -1,4 +1,8 @@
+import { cookies } from "next/headers";
+import { Navbar } from "@/components/Navbar";
+import { PublicLandingPage } from "@/components/PublicLandingPage";
 import { QueueDashboardClient } from "@/components/QueueDashboardClient";
+import { SESSION_COOKIE_NAME, verifySessionToken } from "@/lib/auth";
 import { getWebEnv } from "@/lib/env";
 import {
   createSupabaseWebRepository,
@@ -17,6 +21,15 @@ const EMPTY_SUMMARY: QueueSummary = {
 
 export default async function DashboardPage() {
   const env = getWebEnv();
+  const cookieStore = await cookies();
+  const sessionToken = cookieStore.get(SESSION_COOKIE_NAME)?.value;
+  const isAuthenticated =
+    Boolean(env.hasAuth && env.sessionSecret) &&
+    (await verifySessionToken(sessionToken, env.sessionSecret!));
+
+  if (!isAuthenticated) {
+    return <PublicLandingPage />;
+  }
 
   let items: VideoQueueItem[] = [];
   let summary: QueueSummary = EMPTY_SUMMARY;
@@ -36,12 +49,17 @@ export default async function DashboardPage() {
   }
 
   return (
-    <QueueDashboardClient
-      initialItems={items}
-      initialSummary={summary}
-      hasSupabase={env.hasSupabase}
-      hasGithub={env.hasGithub}
-      initialError={initialError}
-    />
+    <>
+      <div className="-mx-4 -mt-6 mb-6 sm:-mx-6 lg:-mx-8">
+        <Navbar forceShow />
+      </div>
+      <QueueDashboardClient
+        initialItems={items}
+        initialSummary={summary}
+        hasSupabase={env.hasSupabase}
+        hasGithub={env.hasGithub}
+        initialError={initialError}
+      />
+    </>
   );
 }

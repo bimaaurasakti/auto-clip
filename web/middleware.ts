@@ -6,6 +6,7 @@ const TIKTOK_VERIFICATION_FILE_RE = /^\/tiktok[A-Za-z0-9_-]+\.txt$/;
 
 function isPublicPath(pathname: string): boolean {
   return (
+    pathname === "/" ||
     pathname === "/login" ||
     pathname === "/terms" ||
     pathname === "/privacy" ||

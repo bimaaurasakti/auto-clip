@@ -26,12 +26,16 @@ const HIDDEN_NAVBAR_PREFIXES = [
   "/tiktok/callback",
 ] as const;
 
-export function Navbar() {
+export function Navbar({ forceShow = false }: { forceShow?: boolean } = {}) {
   const pathname = usePathname();
   const router = useRouter();
   const [isLoggingOut, setIsLoggingOut] = useState(false);
 
-  if (HIDDEN_NAVBAR_PREFIXES.some((prefix) => pathname.startsWith(prefix))) {
+  if (
+    !forceShow &&
+    (pathname === "/" ||
+      HIDDEN_NAVBAR_PREFIXES.some((prefix) => pathname.startsWith(prefix)))
+  ) {
     return null;
   }
 

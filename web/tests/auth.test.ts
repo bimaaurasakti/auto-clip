@@ -238,8 +238,9 @@ describe("middleware (handleAuthMiddleware)", () => {
     });
   });
 
-  it("allows /login, /terms, /privacy, /tiktok/callback, TikTok verification txt, /api/auth/login, /_next/..., and /favicon.ico without cookie", async () => {
+  it("allows /, /login, /terms, /privacy, /tiktok/callback, TikTok verification txt, /api/auth/login, /_next/..., and /favicon.ico without cookie", async () => {
     const publicPaths = [
+      "/",
       "/login",
       "/terms",
       "/privacy",
@@ -275,8 +276,8 @@ describe("middleware (handleAuthMiddleware)", () => {
     await expect(res2.json()).resolves.toEqual({ error: "Unauthorized" });
   });
 
-  it("redirects (307) UI pages (/, /review, /gallery) to /login?next=<encodedPathname> when cookie is missing or invalid", async () => {
-    for (const pathname of ["/", "/review", "/gallery"]) {
+  it("redirects (307) UI pages (/review, /gallery, /settings/tiktok) to /login?next=<encodedPathname> when cookie is missing or invalid", async () => {
+    for (const pathname of ["/review", "/gallery", "/settings/tiktok"]) {
       const req = new NextRequest(`http://localhost:3000${pathname}`);
       const res = await handleAuthMiddleware(req, configuredEnv);
       expect(res.status).toBe(307);
