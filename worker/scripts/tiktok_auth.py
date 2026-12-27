@@ -12,7 +12,7 @@ from dotenv import load_dotenv
 
 TIKTOK_AUTHORIZE_URL = "https://www.tiktok.com/v2/auth/authorize/"
 TIKTOK_TOKEN_URL = "https://open.tiktokapis.com/v2/oauth/token/"
-DEFAULT_SCOPES = "user.info.basic,video.upload,video.publish,video.list"
+DEFAULT_SCOPES = "user.info.basic,video.upload,video.publish"
 
 
 def generate_pkce_pair() -> tuple[str, str]:

@@ -71,7 +71,7 @@ export function getWebEnv(env: NodeJS.ProcessEnv = process.env): WebEnv {
   const tiktokRedirectUri = cleanUrl(env.TIKTOK_REDIRECT_URI);
   const tiktokScopes =
     clean(env.TIKTOK_SCOPES) ??
-    "user.info.basic,video.upload,video.publish,video.list";
+    "user.info.basic,video.upload,video.publish";
 
   const hasAuth = Boolean(adminPassword && sessionSecret);
   const hasSupabase = Boolean(supabaseUrl && supabaseServiceRoleKey);

@@ -3,7 +3,7 @@ export const TIKTOK_OAUTH_COOKIE_MAX_AGE_SEC = 600;
 export const TIKTOK_AUTHORIZE_URL = "https://www.tiktok.com/v2/auth/authorize/";
 export const TIKTOK_TOKEN_URL = "https://open.tiktokapis.com/v2/oauth/token/";
 export const DEFAULT_TIKTOK_SCOPES =
-  "user.info.basic,video.upload,video.publish,video.list";
+  "user.info.basic,video.upload,video.publish";
 
 export interface TikTokOAuthCookiePayload {
   state: string;
