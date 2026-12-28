@@ -8,7 +8,6 @@ import {
   LinkSimple,
   ListNumbers,
   PlayCircle,
-  Scissors,
   SignOut,
 } from "@phosphor-icons/react";
 
@@ -60,9 +59,13 @@ export function Navbar({ forceShow = false }: { forceShow?: boolean } = {}) {
           href="/"
           className="inline-flex items-center gap-2.5 rounded-lg px-1 py-1 text-zinc-50 transition-colors hover:text-emerald-400 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
         >
-          <span className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
-            <Scissors size={18} weight="bold" aria-hidden="true" />
-          </span>
+          <img
+            src="/app-icon.jpg"
+            alt="AutoClip Studio"
+            width={32}
+            height={32}
+            className="h-8 w-8 rounded-lg border border-zinc-800 object-cover"
+          />
           <span className="text-base font-semibold tracking-tight">
             AutoClip Studio
           </span>

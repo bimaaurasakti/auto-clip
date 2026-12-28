@@ -238,13 +238,15 @@ describe("middleware (handleAuthMiddleware)", () => {
     });
   });
 
-  it("allows /, /login, /terms, /privacy, /tiktok/callback, TikTok verification txt, /api/auth/login, /_next/..., and /favicon.ico without cookie", async () => {
+  it("allows /, /login, /terms, /privacy, /tiktok/callback, icons, TikTok verification txt, /api/auth/login, /_next/..., and /favicon.ico without cookie", async () => {
     const publicPaths = [
       "/",
       "/login",
       "/terms",
       "/privacy",
       "/tiktok/callback",
+      "/app-icon.jpg",
+      "/icon.jpg",
       "/tiktoklA2V1LdtQXKFRB4rF2ieaiw1S7CFnNYd.txt",
       "/api/auth/login",
       "/_next/static/chunks/main.js",

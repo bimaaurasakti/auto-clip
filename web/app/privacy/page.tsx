@@ -16,27 +16,50 @@ export default function PrivacyPolicyPage() {
   return (
     <PublicLegalShell activePath="/privacy">
       <article className="animate-panel-enter rounded-2xl border border-zinc-800 bg-[#121215] p-6 sm:p-10">
-        <header className="border-b border-zinc-800 pb-6">
-          <p className="text-xs font-medium uppercase tracking-wider text-emerald-400">
-            Privacy &amp; Data Protection
-          </p>
-          <h1 className="mt-2 text-3xl font-bold tracking-tight text-zinc-50 sm:text-4xl">
-            Privacy Policy
-          </h1>
-          <p className="mt-2 text-sm text-zinc-400">
-            Effective Date: {EFFECTIVE_DATE} &middot; Application: AutoClip Studio
-          </p>
+        <header className="flex items-start gap-4 border-b border-zinc-800 pb-6">
+          <img
+            src="/app-icon.jpg"
+            alt="AutoClip Studio"
+            width={56}
+            height={56}
+            className="h-14 w-14 shrink-0 rounded-xl border border-zinc-800 object-cover"
+          />
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wider text-emerald-400">
+              Privacy &amp; Data Protection
+            </p>
+            <h1 className="mt-1.5 text-3xl font-bold tracking-tight text-zinc-50 sm:text-4xl">
+              Privacy Policy
+            </h1>
+            <p className="mt-2 text-sm text-zinc-400">
+              Effective Date: {EFFECTIVE_DATE} &middot; Application: AutoClip Studio (Autoclip)
+            </p>
+          </div>
         </header>
 
         <div className="mt-8 space-y-8 text-sm leading-relaxed text-zinc-300">
           <section className="space-y-3">
             <h2 className="text-lg font-semibold text-zinc-100">
-              1. Overview
+              1. Overview and Definitions
             </h2>
             <p>
-              AutoClip Studio (&ldquo;we&rdquo;, &ldquo;our&rdquo;, or &ldquo;the
-              Service&rdquo;) respects your privacy and is committed to protecting the
-              data processed when you connect your creator accounts and publish short-form
+              In this Privacy Policy,{" "}
+              <strong className="text-zinc-100">
+                &ldquo;we&rdquo;, &ldquo;us&rdquo;, and &ldquo;our&rdquo;
+              </strong>{" "}
+              refer to the operator and independent developer of{" "}
+              <strong className="text-zinc-100">AutoClip Studio</strong> (also listed on
+              TikTok for Developers as{" "}
+              <strong className="text-zinc-100">Autoclip</strong>, the
+              &ldquo;Service&rdquo;), reachable at{" "}
+              <a
+                href={`mailto:${CONTACT_EMAIL}`}
+                className="text-emerald-400 underline decoration-emerald-500/40 underline-offset-4 hover:text-emerald-300"
+              >
+                {CONTACT_EMAIL}
+              </a>
+              . We respect your privacy and are committed to protecting the data
+              processed when you connect your creator accounts and publish short-form
               video clips. This Privacy Policy explains what information we collect, how
               we use it, and how you control it.
             </p>

@@ -13,6 +13,8 @@ function isPublicPath(pathname: string): boolean {
     pathname === "/tiktok/callback" ||
     pathname === "/api/auth/login" ||
     pathname === "/favicon.ico" ||
+    pathname === "/app-icon.jpg" ||
+    pathname === "/icon.jpg" ||
     pathname === "/_next" ||
     pathname.startsWith("/_next/") ||
     TIKTOK_VERIFICATION_FILE_RE.test(pathname)

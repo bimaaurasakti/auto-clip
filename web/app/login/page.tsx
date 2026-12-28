@@ -2,7 +2,7 @@
 
 import { type FormEvent, Suspense, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
-import { LockKey, Scissors, SignIn, WarningCircle } from "@phosphor-icons/react";
+import { LockKey, SignIn, WarningCircle } from "@phosphor-icons/react";
 
 function getSafeNextPath(rawNext: string | null): string {
   if (
@@ -61,9 +61,13 @@ function LoginForm() {
     <div className="flex min-h-[calc(100vh-4rem)] items-center justify-center px-4 py-12">
       <div className="w-full max-w-md rounded-2xl border border-zinc-800 bg-[#121215] p-6 sm:p-8">
         <div className="flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/30 bg-emerald-500/15 text-emerald-400">
-            <Scissors size={20} weight="bold" aria-hidden="true" />
-          </span>
+          <img
+            src="/app-icon.jpg"
+            alt="AutoClip Studio"
+            width={40}
+            height={40}
+            className="h-10 w-10 rounded-xl border border-zinc-800 object-cover"
+          />
           <div>
             <h1 className="text-lg font-semibold tracking-tight text-zinc-50">
               AutoClip Studio

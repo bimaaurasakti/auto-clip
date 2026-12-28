@@ -16,28 +16,72 @@ export default function TermsOfServicePage() {
   return (
     <PublicLegalShell activePath="/terms">
       <article className="animate-panel-enter rounded-2xl border border-zinc-800 bg-[#121215] p-6 sm:p-10">
-        <header className="border-b border-zinc-800 pb-6">
-          <p className="text-xs font-medium uppercase tracking-wider text-emerald-400">
-            Legal Documentation
-          </p>
-          <h1 className="mt-2 text-3xl font-bold tracking-tight text-zinc-50 sm:text-4xl">
-            Terms of Service
-          </h1>
-          <p className="mt-2 text-sm text-zinc-400">
-            Effective Date: {EFFECTIVE_DATE} &middot; Application: AutoClip Studio
-          </p>
+        <header className="flex items-start gap-4 border-b border-zinc-800 pb-6">
+          <img
+            src="/app-icon.jpg"
+            alt="AutoClip Studio"
+            width={56}
+            height={56}
+            className="h-14 w-14 shrink-0 rounded-xl border border-zinc-800 object-cover"
+          />
+          <div>
+            <p className="text-xs font-medium uppercase tracking-wider text-emerald-400">
+              Legal Documentation
+            </p>
+            <h1 className="mt-1.5 text-3xl font-bold tracking-tight text-zinc-50 sm:text-4xl">
+              Terms of Service
+            </h1>
+            <p className="mt-2 text-sm text-zinc-400">
+              Effective Date: {EFFECTIVE_DATE} &middot; Application: AutoClip Studio (Autoclip)
+            </p>
+          </div>
         </header>
 
         <div className="mt-8 space-y-8 text-sm leading-relaxed text-zinc-300">
           <section className="space-y-3">
             <h2 className="text-lg font-semibold text-zinc-100">
-              1. Acceptance of Terms
+              1. Introduction, Definitions, and Acceptance of Terms
             </h2>
             <p>
-              By accessing or using AutoClip Studio (&ldquo;Service&rdquo;), you agree to
-              be bound by these Terms of Service (&ldquo;Terms&rdquo;). If you are using
-              the Service on behalf of an organization or creator channel, you represent
-              that you have authority to bind that entity to these Terms.
+              These Terms of Service (&ldquo;Terms&rdquo;) govern your access to and use
+              of <strong className="text-zinc-100">AutoClip Studio</strong> (also listed
+              on TikTok for Developers as{" "}
+              <strong className="text-zinc-100">Autoclip</strong>), a web application
+              available at{" "}
+              <code className="rounded bg-zinc-900 px-1.5 py-0.5 text-xs text-emerald-300">
+                https://auto-clip-lake.vercel.app
+              </code>{" "}
+              (the &ldquo;Service&rdquo;).
+            </p>
+            <ul className="list-disc space-y-1.5 pl-5 text-zinc-300">
+              <li>
+                <strong className="text-zinc-100">
+                  &ldquo;We&rdquo;, &ldquo;us&rdquo;, and &ldquo;our&rdquo;
+                </strong>{" "}
+                refer to the operator and independent developer of{" "}
+                <strong className="text-zinc-100">AutoClip Studio (Autoclip)</strong>,
+                reachable at{" "}
+                <a
+                  href={`mailto:${CONTACT_EMAIL}`}
+                  className="text-emerald-400 underline decoration-emerald-500/40 underline-offset-4 hover:text-emerald-300"
+                >
+                  {CONTACT_EMAIL}
+                </a>
+                .
+              </li>
+              <li>
+                <strong className="text-zinc-100">
+                  &ldquo;You&rdquo; and &ldquo;your&rdquo;
+                </strong>{" "}
+                refer to the individual creator, account holder, or organization
+                accessing or using the Service.
+              </li>
+            </ul>
+            <p>
+              By accessing or using AutoClip Studio, you agree to be bound by these
+              Terms. If you are using the Service on behalf of an organization or creator
+              channel, you represent that you have authority to bind that entity to
+              these Terms.
             </p>
           </section>
 
