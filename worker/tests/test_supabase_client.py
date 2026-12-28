@@ -117,6 +117,7 @@ class FakeSupabaseClient:
             "clips": [],
             "monitored_channels": [],
             "ai_logs": [],
+            "app_settings": [],
         }
 
     def table(self, name: str) -> InMemoryTableQuery:
@@ -466,3 +467,19 @@ def test_insert_clip_persists_clean_key_and_subtitle_segments() -> None:
     )
     assert row["clean_r2_object_key"] == "clips/vid/clip_1_clean.mp4"
     assert row["subtitle_segments"] == segments
+
+
+def test_is_queue_paused_reads_app_settings() -> None:
+    fake = FakeSupabaseClient()
+    repo = SupabaseRepository(fake)
+
+    assert repo.is_queue_paused() is False
+
+    fake.tables["app_settings"].append({"key": "queue_paused", "value": {"paused": True}})
+    assert repo.is_queue_paused() is True
+
+    fake.tables["app_settings"][0]["value"] = {"paused": False}
+    assert repo.is_queue_paused() is False
+
+    fake.tables["app_settings"][0]["value"] = "unexpected"
+    assert repo.is_queue_paused() is False

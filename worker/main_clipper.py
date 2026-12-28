@@ -240,6 +240,7 @@ def run_cloud_clipper(
     *,
     settings: Settings,
     youtube_url: str | None = None,
+    force: bool = False,
     repo: SupabaseRepository | None = None,
     storage: R2Storage | None = None,
     genai_client: Any = None,
@@ -256,6 +257,16 @@ def run_cloud_clipper(
     sb_repo = repo or SupabaseRepository.from_settings(settings)
     r2_storage = storage or R2Storage.from_settings(settings)
     client = genai_client or genai.Client(api_key=settings.gemini_api_key)
+
+    if not youtube_url and not force and hasattr(sb_repo, "is_queue_paused"):
+        try:
+            if sb_repo.is_queue_paused():
+                return {
+                    "status": "PAUSED",
+                    "message": "Auto-clipping queue is currently paused.",
+                }
+        except Exception:  # noqa: BLE001
+            pass
 
     if youtube_url:
         video_id = extract_youtube_video_id(youtube_url)
@@ -431,13 +442,22 @@ def main() -> None:
         action="store_true",
         help="Persist results to Cloudflare R2 and Supabase even when --url is specified",
     )
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="Bypass global queue pause state (used for manual workflow_dispatch runs)",
+    )
     args = parser.parse_args()
 
     use_cloud = args.cloud or not args.url
     settings = load_settings(require_gemini_key=True, require_cloud=use_cloud)
 
     if use_cloud:
-        result = run_cloud_clipper(settings=settings, youtube_url=args.url)
+        result = run_cloud_clipper(
+            settings=settings,
+            youtube_url=args.url,
+            force=args.force,
+        )
         print(json.dumps(result, ensure_ascii=False, indent=2))
         if result.get("status") == "FAILED":
             sys.exit(1)

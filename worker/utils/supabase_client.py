@@ -293,6 +293,25 @@ class SupabaseRepository:
 
         return self._run("get_queue_item", _get)
 
+    def is_queue_paused(self) -> bool:
+        """Return True if global auto-clipping queue is paused in app_settings."""
+        def _query() -> bool:
+            resp = (
+                self._client.table("app_settings")
+                .select("value")
+                .eq("key", "queue_paused")
+                .limit(1)
+                .execute()
+            )
+            if not resp.data:
+                return False
+            val = resp.data[0].get("value")
+            if isinstance(val, dict):
+                return bool(val.get("paused", False))
+            return False
+
+        return self._run("is_queue_paused", _query)
+
     def get_clip(self, clip_id: str) -> dict[str, Any] | None:
         """Fetch a single clip row by UUID."""
         def _get() -> dict[str, Any] | None:

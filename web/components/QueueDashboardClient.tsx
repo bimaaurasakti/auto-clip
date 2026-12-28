@@ -1,6 +1,6 @@
 "use client";
 
-import { type FormEvent, useMemo, useState } from "react";
+import { type FormEvent, useEffect, useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   ArrowDown,
@@ -10,6 +10,8 @@ import {
   CheckCircle,
   Clock,
   Lightning,
+  Pause,
+  Play,
   Plus,
   SpinnerGap,
   Trash,
@@ -18,12 +20,21 @@ import {
 } from "@phosphor-icons/react";
 import { SetupNotice } from "@/components/SetupNotice";
 import { StatusBadge } from "@/components/StatusBadge";
-import { formatRelativeOrDate } from "@/lib/format";
-import type { QueueSummary, VideoQueueItem } from "@/lib/types";
+import {
+  formatCountdownDuration,
+  formatRelativeOrDate,
+  getNextDailyClipRun,
+} from "@/lib/format";
+import type {
+  QueuePauseState,
+  QueueSummary,
+  VideoQueueItem,
+} from "@/lib/types";
 
 interface QueueDashboardClientProps {
   initialItems: VideoQueueItem[];
   initialSummary: QueueSummary;
+  initialPauseState?: QueuePauseState;
   hasSupabase: boolean;
   hasGithub: boolean;
   initialError?: string | null;
@@ -49,6 +60,7 @@ function isActiveOrderItem(item: VideoQueueItem): boolean {
 export function QueueDashboardClient({
   initialItems,
   initialSummary,
+  initialPauseState = { isPaused: false, updatedAt: null },
   hasSupabase,
   hasGithub,
   initialError = null,
@@ -56,6 +68,9 @@ export function QueueDashboardClient({
   const router = useRouter();
   const [items, setItems] = useState<VideoQueueItem[]>(initialItems);
   const [summary, setSummary] = useState<QueueSummary>(initialSummary);
+  const [isPaused, setIsPaused] = useState<boolean>(initialPauseState.isPaused);
+  const [isTogglingPause, setIsTogglingPause] = useState(false);
+  const [countdownText, setCountdownText] = useState<string>("--:--:--");
   const [youtubeUrl, setYoutubeUrl] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isTriggering, setIsTriggering] = useState(false);
@@ -64,6 +79,20 @@ export function QueueDashboardClient({
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(
     initialError ? { type: "error", message: initialError } : null,
   );
+
+  const hasPendingWork = summary.queuedCount > 0 || summary.processingCount > 0;
+
+  useEffect(() => {
+    const updateCountdown = () => {
+      const now = new Date();
+      const target = getNextDailyClipRun(now);
+      setCountdownText(formatCountdownDuration(target.getTime(), now.getTime()));
+    };
+
+    updateCountdown();
+    const timerId = window.setInterval(updateCountdown, 1000);
+    return () => window.clearInterval(timerId);
+  }, []);
 
   const reorderableIds = useMemo(
     () => items.filter(isReorderable).map((item) => item.id),
@@ -88,7 +117,10 @@ export function QueueDashboardClient({
     }
     setIsRefreshing(true);
     try {
-      const res = await fetch("/api/queue", { cache: "no-store" });
+      const [res, statusRes] = await Promise.all([
+        fetch("/api/queue", { cache: "no-store" }),
+        fetch("/api/queue/status", { cache: "no-store" }).catch(() => null),
+      ]);
       const data = (await res.json()) as {
         items?: VideoQueueItem[];
         summary?: QueueSummary;
@@ -106,6 +138,12 @@ export function QueueDashboardClient({
       if (data.items && data.summary) {
         setItems(data.items);
         setSummary(data.summary);
+      }
+      if (statusRes && statusRes.ok) {
+        const statusData = (await statusRes.json()) as { isPaused?: boolean };
+        if (typeof statusData.isPaused === "boolean") {
+          setIsPaused(statusData.isPaused);
+        }
       }
       router.refresh();
     } catch {
@@ -166,6 +204,56 @@ export function QueueDashboardClient({
       });
     } finally {
       setIsSubmitting(false);
+    }
+  }
+
+  async function handleTogglePause() {
+    if (!hasSupabase || isTogglingPause) {
+      return;
+    }
+
+    const nextPaused = !isPaused;
+    setIsTogglingPause(true);
+    setFeedback(null);
+
+    try {
+      const res = await fetch("/api/queue/status", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ paused: nextPaused }),
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        isPaused?: boolean;
+        error?: string;
+      };
+
+      if (!res.ok) {
+        setFeedback({
+          type: "error",
+          message:
+            data.error ?? "Gagal memperbarui status jeda auto-clipping.",
+        });
+        return;
+      }
+
+      const resolvedPaused =
+        typeof data.isPaused === "boolean" ? data.isPaused : nextPaused;
+      setIsPaused(resolvedPaused);
+      setFeedback({
+        type: "success",
+        message: resolvedPaused
+          ? "Antrean dijeda. Auto-clipping harian (07:00 WIB) tidak akan berjalan sampai dilanjutkan."
+          : "Antrean dilanjutkan. Auto-clipping harian akan berjalan sesuai jadwal 07:00 WIB.",
+      });
+      router.refresh();
+    } catch {
+      setFeedback({
+        type: "error",
+        message: "Gagal menghubungi server saat mengubah status antrean.",
+      });
+    } finally {
+      setIsTogglingPause(false);
     }
   }
 
@@ -353,6 +441,30 @@ export function QueueDashboardClient({
 
           <button
             type="button"
+            onClick={handleTogglePause}
+            disabled={!hasSupabase || isTogglingPause}
+            className={`inline-flex min-h-10 items-center gap-2 rounded-lg border px-3.5 py-2 text-sm font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 ${
+              isPaused
+                ? "border-amber-500/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25 focus-visible:ring-amber-400"
+                : "border-zinc-800 bg-[#121215] text-zinc-200 hover:border-amber-500/40 hover:bg-amber-500/10 hover:text-amber-200 focus-visible:ring-emerald-400"
+            }`}
+          >
+            {isPaused ? (
+              <Play size={16} weight="bold" aria-hidden="true" />
+            ) : (
+              <Pause size={16} weight="bold" aria-hidden="true" />
+            )}
+            <span>
+              {isTogglingPause
+                ? "Menyimpan..."
+                : isPaused
+                  ? "Lanjutkan Antrean"
+                  : "Pause Antrean"}
+            </span>
+          </button>
+
+          <button
+            type="button"
             onClick={handleTriggerNow}
             disabled={!hasGithub || isTriggering}
             title={
@@ -376,6 +488,97 @@ export function QueueDashboardClient({
           dinonaktifkan karena kredensial GitHub Actions belum lengkap.
         </p>
       )}
+
+      <section
+        aria-label="Jadwal dan countdown auto-clipping"
+        className={`flex flex-col gap-3 rounded-xl border px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:px-5 ${
+          isPaused
+            ? "border-amber-500/40 bg-amber-500/10"
+            : "border-zinc-800 bg-[#121215]"
+        }`}
+      >
+        <div className="flex items-start gap-3 sm:items-center">
+          <span
+            className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg sm:mt-0 ${
+              isPaused
+                ? "bg-amber-500/20 text-amber-300"
+                : hasPendingWork
+                  ? "bg-emerald-500/15 text-emerald-400"
+                  : "bg-zinc-800 text-zinc-400"
+            }`}
+          >
+            {isPaused ? (
+              <Pause size={18} weight="bold" aria-hidden="true" />
+            ) : (
+              <Clock size={18} weight="bold" aria-hidden="true" />
+            )}
+          </span>
+          <div className="space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <p className="text-sm font-semibold text-zinc-100">
+                {isPaused
+                  ? "Auto-Clipping Dijeda"
+                  : hasPendingWork
+                    ? "Auto-Clipping Berikutnya"
+                    : "Antrean Kosong"}
+              </p>
+              <span
+                className={`inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[11px] font-medium ${
+                  isPaused
+                    ? "border-amber-500/40 bg-amber-500/15 text-amber-200"
+                    : hasPendingWork
+                      ? "border-emerald-500/40 bg-emerald-500/15 text-emerald-300"
+                      : "border-zinc-700 bg-zinc-800/80 text-zinc-300"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    isPaused
+                      ? "bg-amber-400"
+                      : hasPendingWork
+                        ? "animate-pulse bg-emerald-400"
+                        : "bg-zinc-500"
+                  }`}
+                />
+                {isPaused ? "Dijeda" : hasPendingWork ? "Aktif" : "Siaga"}
+              </span>
+            </div>
+            <p className="text-xs text-zinc-400">
+              {isPaused
+                ? "Jadwal cron harian 07:00 WIB (00:00 UTC) dilewati sementara. Tombol Proses Sekarang tetap dapat digunakan."
+                : hasPendingWork
+                  ? "Worker harian berjalan otomatis setiap 07:00 WIB (00:00 UTC)."
+                  : "Tidak ada video menunggu. Jadwal rutin harian tetap di 07:00 WIB (00:00 UTC)."}
+            </p>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center justify-between border-t border-zinc-800/80 pt-2.5 sm:flex-col sm:items-end sm:border-t-0 sm:pt-0">
+          <span className="text-[11px] font-medium uppercase tracking-wider text-zinc-400">
+            {isPaused
+              ? "Status Jadwal"
+              : hasPendingWork
+                ? "Hitung Mundur"
+                : "Jadwal Harian"}
+          </span>
+          <span
+            className={`font-mono text-xl font-semibold tabular-nums tracking-tight ${
+              isPaused
+                ? "text-amber-300"
+                : hasPendingWork
+                  ? "text-emerald-300"
+                  : "text-zinc-400"
+            }`}
+          >
+            {isPaused
+              ? "DIJEDA"
+              : hasPendingWork
+                ? countdownText
+                : "07:00 WIB"}
+          </span>
+        </div>
+      </section>
 
       <section
         aria-label="Ringkasan status antrean"

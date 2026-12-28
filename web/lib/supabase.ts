@@ -5,10 +5,13 @@ import type {
   ClipSourceInfo,
   ClipUpdatePatch,
   ClipValidationStatus,
+  QueuePauseState,
   QueueStatus,
   QueueSummary,
   VideoQueueItem,
 } from "@/lib/types";
+
+export type { QueuePauseState };
 
 export type QueueReorderDirection = "up" | "down";
 
@@ -61,6 +64,8 @@ export interface WebRepository {
     direction: QueueReorderDirection,
   ): Promise<VideoQueueItem[]>;
   deleteQueueItem(id: string): Promise<void>;
+  getQueuePauseState(): Promise<QueuePauseState>;
+  setQueuePaused(paused: boolean): Promise<QueuePauseState>;
   listClips(
     status?: ClipValidationStatus | readonly ClipValidationStatus[],
   ): Promise<ClipItem[]>;
@@ -459,6 +464,64 @@ export class SupabaseWebRepository implements WebRepository {
     if (deleteError) {
       throw new Error(`Gagal menghapus item antrean: ${deleteError.message}`);
     }
+  }
+
+  async getQueuePauseState(): Promise<QueuePauseState> {
+    const { data, error } = await this.client
+      .from("app_settings")
+      .select("value, updated_at")
+      .eq("key", "queue_paused")
+      .limit(1);
+
+    if (error) {
+      throw new Error(`Gagal membaca status pause antrean: ${error.message}`);
+    }
+
+    if (!data || data.length === 0) {
+      return { isPaused: false, updatedAt: null };
+    }
+
+    const row = data[0] as { value?: unknown; updated_at?: unknown };
+    const value =
+      row.value && typeof row.value === "object" && !Array.isArray(row.value)
+        ? (row.value as Record<string, unknown>)
+        : null;
+
+    return {
+      isPaused: Boolean(value?.paused),
+      updatedAt: typeof row.updated_at === "string" ? row.updated_at : null,
+    };
+  }
+
+  async setQueuePaused(paused: boolean): Promise<QueuePauseState> {
+    const updatedAt = new Date().toISOString();
+    const { data, error } = await this.client
+      .from("app_settings")
+      .upsert(
+        {
+          key: "queue_paused",
+          value: { paused },
+          updated_at: updatedAt,
+        },
+        { onConflict: "key" },
+      )
+      .select("value, updated_at");
+
+    if (error) {
+      throw new Error(`Gagal memperbarui status pause antrean: ${error.message}`);
+    }
+
+    const row = data?.[0] as { value?: unknown; updated_at?: unknown } | undefined;
+    const value =
+      row?.value && typeof row.value === "object" && !Array.isArray(row.value)
+        ? (row.value as Record<string, unknown>)
+        : null;
+
+    return {
+      isPaused: value ? Boolean(value.paused) : paused,
+      updatedAt:
+        typeof row?.updated_at === "string" ? row.updated_at : updatedAt,
+    };
   }
 
   async listClips(

@@ -118,3 +118,8 @@ export interface QueueSummary {
   completedCount: number;
   failedCount: number;
 }
+
+export interface QueuePauseState {
+  isPaused: boolean;
+  updatedAt: string | null;
+}

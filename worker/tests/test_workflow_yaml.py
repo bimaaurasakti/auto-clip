@@ -179,3 +179,23 @@ def test_yt_dlp_workflows_configure_deno_and_default_ejs_extras() -> None:
     daily_text = Path(".github/workflows/daily_clipper.yml").read_text(encoding="utf-8")
     assert "cloudflare-warp" in daily_text
     assert "WARP_PROXY" in daily_text
+
+
+def test_daily_clipper_workflow_has_early_pause_check_and_force_override() -> None:
+    wf_path = Path(".github/workflows/daily_clipper.yml")
+    data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
+
+    assert "check-queue-status" in data["jobs"]
+    check_job = data["jobs"]["check-queue-status"]
+    assert "should_run" in check_job["outputs"]
+    check_steps_str = str(check_job["steps"])
+    assert "app_settings" in check_steps_str
+    assert "queue_paused" in check_steps_str
+
+    clip_job = data["jobs"]["clip"]
+    assert clip_job["needs"] == "check-queue-status"
+    assert "needs.check-queue-status.outputs.should_run == 'true'" in str(clip_job["if"])
+
+    worker_step = next(s for s in clip_job["steps"] if s.get("name") == "Run AutoClip Worker")
+    assert "--force" in str(worker_step.get("run", ""))
+    assert "EVENT_NAME" in worker_step["env"]

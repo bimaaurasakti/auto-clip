@@ -2,9 +2,11 @@ import { describe, expect, it } from "vitest";
 import {
   formatClipDuration,
   formatCompactNumber,
+  formatCountdownDuration,
   formatRelativeOrDate,
   formatScheduledDateTime,
   formatSecondsToTimestamp,
+  getNextDailyClipRun,
   resolvePlatformPublishSummaries,
 } from "@/lib/format";
 
@@ -194,5 +196,33 @@ describe("resolvePlatformPublishSummaries", () => {
     expect(formatCompactNumber(2_500_000)).toBe("2.5 jt");
     expect(formatScheduledDateTime("2026-12-11T11:00:00Z")).toContain("18.00");
     expect(formatScheduledDateTime(null)).toBe("-");
+  });
+});
+
+describe("countdown helpers", () => {
+  it("computes the next 00:00 UTC (07:00 WIB) daily run", () => {
+    expect(
+      getNextDailyClipRun(new Date("2026-12-28T08:30:00.000Z")).toISOString(),
+    ).toBe("2026-12-29T00:00:00.000Z");
+
+    expect(
+      getNextDailyClipRun(new Date("2026-12-28T00:00:00.000Z")).toISOString(),
+    ).toBe("2026-12-29T00:00:00.000Z");
+
+    expect(
+      getNextDailyClipRun(new Date("2026-12-28T23:59:59.000Z")).toISOString(),
+    ).toBe("2026-12-29T00:00:00.000Z");
+  });
+
+  it("formats countdown durations strictly as HH:MM:SS and clamps to 00:00:00", () => {
+    const target = Date.parse("2026-12-29T00:00:00.000Z");
+    expect(
+      formatCountdownDuration(target, Date.parse("2026-12-28T08:30:15.000Z")),
+    ).toBe("15:29:45");
+    expect(
+      formatCountdownDuration(target, Date.parse("2026-12-28T23:55:04.000Z")),
+    ).toBe("00:04:56");
+    expect(formatCountdownDuration(target, target)).toBe("00:00:00");
+    expect(formatCountdownDuration(target, target + 5000)).toBe("00:00:00");
   });
 });

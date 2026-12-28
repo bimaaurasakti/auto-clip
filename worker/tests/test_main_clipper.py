@@ -610,3 +610,63 @@ def test_run_cloud_clipper_generates_and_uploads_thumbnail_metadata(tmp_path: Pa
     assert first_clip["cover_timestamp_ms"] == 1000
     assert first_clip["thumbnail_r2_object_key"] == "clips/vid1/clip_1_thumb.jpg"
     assert first_clip["thumbnail_url"] == "https://cdn.example.com/clips/vid1/clip_1_thumb.jpg"
+
+
+def test_run_cloud_clipper_skips_when_paused_unless_forced_or_url(tmp_path: Path) -> None:
+    from worker.main_clipper import run_cloud_clipper
+
+    class _PausedRepo:
+        def __init__(self, paused: bool) -> None:
+            self._paused = paused
+            self.claimed = 0
+            self.enqueued = 0
+
+        def is_queue_paused(self) -> bool:
+            return self._paused
+
+        def claim_next_queue_item(self):
+            self.claimed += 1
+            return None
+
+        def enqueue_video(self, *, youtube_url: str, youtube_video_id: str):
+            self.enqueued += 1
+            return {"id": "q-1", "youtube_url": youtube_url, "youtube_video_id": youtube_video_id}
+
+        def mark_queue_processing(self, queue_id: str):
+            return {"id": queue_id, "youtube_url": "https://www.youtube.com/watch?v=vid1", "retry_count": 0}
+
+    settings = _make_cloud_settings(tmp_path)
+
+    # 1. Scheduled run while paused -> returns PAUSED without claiming
+    repo_paused = _PausedRepo(paused=True)
+    res_paused = run_cloud_clipper(
+        settings=settings,
+        repo=repo_paused,
+        storage=object(),
+        genai_client=object(),
+    )
+    assert res_paused["status"] == "PAUSED"
+    assert repo_paused.claimed == 0
+
+    # 2. Manual override (force=True) while paused -> proceeds to claim
+    repo_forced = _PausedRepo(paused=True)
+    res_forced = run_cloud_clipper(
+        settings=settings,
+        repo=repo_forced,
+        storage=object(),
+        genai_client=object(),
+        force=True,
+    )
+    assert res_forced["status"] == "IDLE"
+    assert repo_forced.claimed == 1
+
+    # 3. Not paused -> proceeds to claim
+    repo_active = _PausedRepo(paused=False)
+    res_active = run_cloud_clipper(
+        settings=settings,
+        repo=repo_active,
+        storage=object(),
+        genai_client=object(),
+    )
+    assert res_active["status"] == "IDLE"
+    assert repo_active.claimed == 1

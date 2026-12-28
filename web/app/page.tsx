@@ -8,7 +8,11 @@ import {
   createSupabaseWebRepository,
   summarizeQueue,
 } from "@/lib/supabase";
-import type { QueueSummary, VideoQueueItem } from "@/lib/types";
+import type {
+  QueuePauseState,
+  QueueSummary,
+  VideoQueueItem,
+} from "@/lib/types";
 
 export const dynamic = "force-dynamic";
 
@@ -33,6 +37,7 @@ export default async function DashboardPage() {
 
   let items: VideoQueueItem[] = [];
   let summary: QueueSummary = EMPTY_SUMMARY;
+  let initialPauseState: QueuePauseState = { isPaused: false, updatedAt: null };
   let initialError: string | null = null;
 
   if (env.hasSupabase) {
@@ -40,6 +45,12 @@ export default async function DashboardPage() {
       const repo = createSupabaseWebRepository(env);
       items = await repo.listQueue();
       summary = summarizeQueue(items);
+      try {
+        initialPauseState = await repo.getQueuePauseState();
+      } catch {
+        // Fallback to active if app_settings migration has not been applied yet
+        initialPauseState = { isPaused: false, updatedAt: null };
+      }
     } catch (err) {
       initialError =
         err instanceof Error
@@ -56,6 +67,7 @@ export default async function DashboardPage() {
       <QueueDashboardClient
         initialItems={items}
         initialSummary={summary}
+        initialPauseState={initialPauseState}
         hasSupabase={env.hasSupabase}
         hasGithub={env.hasGithub}
         initialError={initialError}
