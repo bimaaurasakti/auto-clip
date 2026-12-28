@@ -8,16 +8,25 @@ on:
     - cron: "0 */6 * * *"
   workflow_dispatch:
     inputs:
-      max_per_channel:
-        description: "Maximum latest videos to inspect per monitored channel"
+      mode:
+        description: "Sync mode: auto (RSS + backfill if needed), rss, or backfill"
         required: false
-        default: "3"
+        default: "auto"
+        type: choice
+        options:
+          - auto
+          - rss
+          - backfill
+      max_per_channel:
+        description: "Maximum latest videos to inspect per monitored channel via RSS"
+        required: false
+        default: "15"
         type: string
 
 jobs:
   ingest:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -39,6 +48,7 @@ jobs:
         env:
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
-          MAX_PER_CHANNEL: ${{ github.event.inputs.max_per_channel || '3' }}
+          SYNC_MODE: ${{ github.event.inputs.mode || 'auto' }}
+          MAX_PER_CHANNEL: ${{ github.event.inputs.max_per_channel || '15' }}
         run: |
-          python -m worker.rss_ingest --max-per-channel "$MAX_PER_CHANNEL"
+          python -m worker.rss_ingest --mode "$SYNC_MODE" --max-per-channel "$MAX_PER_CHANNEL"

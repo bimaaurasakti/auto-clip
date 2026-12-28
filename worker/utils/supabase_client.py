@@ -162,6 +162,65 @@ class SupabaseRepository:
 
         return self._run("enqueue_video", _enqueue)
 
+    def list_existing_video_ids(self, *, page_size: int = 1000) -> set[str]:
+        """Return all youtube_video_id values currently in video_queue using pagination."""
+        safe_page_size = max(1, int(page_size))
+
+        def _list() -> set[str]:
+            ids: set[str] = set()
+            start = 0
+            while True:
+                end = start + safe_page_size - 1
+                resp = (
+                    self._client.table("video_queue")
+                    .select("youtube_video_id")
+                    .range(start, end)
+                    .execute()
+                )
+                rows = list(resp.data or [])
+                for row in rows:
+                    vid = str(row.get("youtube_video_id") or "").strip()
+                    if vid:
+                        ids.add(vid)
+                if len(rows) < safe_page_size:
+                    break
+                start += safe_page_size
+            return ids
+
+        return self._run("list_existing_video_ids", _list)
+
+    def enqueue_videos_batch(
+        self,
+        videos: Sequence[dict[str, str]],
+        *,
+        chunk_size: int = 200,
+    ) -> int:
+        """Batch-insert pre-filtered, ordered video entries into video_queue."""
+        if not videos:
+            return 0
+        safe_chunk_size = max(1, int(chunk_size))
+
+        def _insert_batches() -> int:
+            total = 0
+            for idx in range(0, len(videos), safe_chunk_size):
+                chunk = videos[idx : idx + safe_chunk_size]
+                payloads: list[dict[str, Any]] = []
+                for item in chunk:
+                    payload: dict[str, Any] = {
+                        "youtube_url": item["youtube_url"],
+                        "youtube_video_id": item["youtube_video_id"],
+                        "status": "QUEUED",
+                    }
+                    title = item.get("title")
+                    if title:
+                        payload["title"] = title
+                    payloads.append(payload)
+                resp = self._client.table("video_queue").insert(payloads).execute()
+                total += len(resp.data or [])
+            return total
+
+        return self._run("enqueue_videos_batch", _insert_batches)
+
     def mark_queue_completed(
         self,
         queue_id: str,

@@ -22,6 +22,7 @@ class InMemoryTableQuery:
         self._order_col: str | None = None
         self._order_desc: bool = False
         self._limit: int | None = None
+        self._range: tuple[int, int] | None = None
 
     def select(self, *_cols: str) -> InMemoryTableQuery:
         self._op = "select"
@@ -66,6 +67,10 @@ class InMemoryTableQuery:
         self._limit = count
         return self
 
+    def range(self, start: int, end: int) -> InMemoryTableQuery:
+        self._range = (start, end)
+        return self
+
     def _matches(self, row: dict[str, Any]) -> bool:
         for op, col, val in self._filters:
             cur = row.get(col)
@@ -105,6 +110,9 @@ class InMemoryTableQuery:
         # select
         if self._order_col:
             matched.sort(key=lambda r: r.get(self._order_col), reverse=self._order_desc)
+        if self._range is not None:
+            start, end = self._range
+            matched = matched[start : end + 1]
         if self._limit is not None:
             matched = matched[: self._limit]
         return SimpleNamespace(data=[dict(r) for r in matched])
@@ -514,3 +522,43 @@ def test_mark_queue_skipped_updates_status_title_reason_and_excludes_from_claim(
     assert updated["error_log"] == "Tidak ada clip dengan skor viralitas >= 70."
     assert updated["processed_at"] == now.isoformat()
     assert repo.claim_next_queue_item(now=now) is None
+
+
+def test_list_existing_video_ids_paginates_past_page_size() -> None:
+    fake = FakeSupabaseClient()
+    fake.tables["video_queue"] = [
+        {
+            "id": f"q-{i}",
+            "youtube_url": f"https://www.youtube.com/watch?v=vid{i:04d}",
+            "youtube_video_id": f"vid{i:04d}",
+            "queue_order": i + 1,
+            "status": "QUEUED" if i % 2 == 0 else "SKIPPED",
+        }
+        for i in range(1250)
+    ]
+    repo = SupabaseRepository(fake)
+
+    ids = repo.list_existing_video_ids(page_size=500)
+    assert len(ids) == 1250
+    assert "vid0000" in ids
+    assert "vid1249" in ids
+
+
+def test_enqueue_videos_batch_chunks_and_preserves_order() -> None:
+    fake = FakeSupabaseClient()
+    repo = SupabaseRepository(fake)
+
+    videos = [
+        {
+            "youtube_video_id": f"old{i:03d}",
+            "youtube_url": f"https://www.youtube.com/watch?v=old{i:03d}",
+            "title": f"Video {i}",
+        }
+        for i in range(5)
+    ]
+    inserted_count = repo.enqueue_videos_batch(videos, chunk_size=2)
+
+    assert inserted_count == 5
+    stored_ids = [row["youtube_video_id"] for row in fake.tables["video_queue"]]
+    assert stored_ids == ["old000", "old001", "old002", "old003", "old004"]
+    assert all(row["status"] == "QUEUED" for row in fake.tables["video_queue"])
