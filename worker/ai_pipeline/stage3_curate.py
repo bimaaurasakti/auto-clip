@@ -133,9 +133,13 @@ def build_stage3_system_instruction(
     """Build Stage 3 system instruction with viral rules, few-shot winners, and anti-examples."""
     base = (
         "You are an elite viral short-form editor and multi-platform copywriter.\n"
-        "Select the strongest 1 to 3 clips from Stage 2 candidates, refine exact timestamps "
+        "Select the strongest 0 to 3 clips from Stage 2 candidates, refine exact timestamps "
         "(15-90s allowed; prefer a tight 22-35s sweet spot when a complete hook-to-payoff exists "
         "with zero dead air at 0.0s), and craft native copywriting:\n"
+        "- Quality Gate (No Forced Clips):\n"
+        "  * If NONE of the candidates have genuine viral/retention potential (e.g., pure footage without "
+        "a strong hook or payoff, weak/generic filler, or low-value moments), return an empty clips list ([]) "
+        "and provide a concise explanation in skip_reason. Do NOT inflate virality_score or force weak clips.\n"
         "- Viral Hook Selection (Playbook Rules):\n"
         "  * Prioritize direct personal call-out hooks ('lu/kamu' second-person mirror) and specific "
         "relatable daily-life scenes that trigger self-reminder reposts/shares.\n"
@@ -190,9 +194,10 @@ def build_stage3_prompt(
     )
     return (
         "You are an elite viral short-form editor and multi-platform copywriter.\n"
-        "From the Stage 2 candidate moments JSON below, select the best 1 to 3 clips, "
+        "From the Stage 2 candidate moments JSON below, select the best 0 to 3 clips, "
         "refine exact start_time/end_time (15-90s allowed; favor tight 22-35s hook-to-payoff windows "
         "with zero dead air at start), and write platform copy:\n"
+        "- If no candidate is genuinely worth publishing, return an empty clips list ([]) and fill skip_reason.\n"
         "- Prefer direct personal call-outs / relatable daily-life scenes with high repost/share intent.\n"
         "- FYP-Safe: skip or avoid explicit profanity/slurs that trigger algorithmic suppression.\n"
         "- yt_title: SEO keyword-rich, <= 100 chars, include #Shorts\n"

@@ -483,3 +483,34 @@ def test_is_queue_paused_reads_app_settings() -> None:
 
     fake.tables["app_settings"][0]["value"] = "unexpected"
     assert repo.is_queue_paused() is False
+
+
+def test_mark_queue_skipped_updates_status_title_reason_and_excludes_from_claim() -> None:
+    fake = FakeSupabaseClient()
+    now = datetime(2026, 12, 28, 8, 0, tzinfo=timezone.utc)
+    fake.tables["video_queue"] = [
+        {
+            "id": "q-skip",
+            "youtube_url": "https://www.youtube.com/watch?v=4V8JesiPtEs",
+            "youtube_video_id": "4V8JesiPtEs",
+            "queue_order": 1,
+            "status": "PROCESSING",
+            "retry_count": 0,
+            "title": None,
+            "error_log": None,
+            "processed_at": None,
+        }
+    ]
+    repo = SupabaseRepository(fake)
+
+    updated = repo.mark_queue_skipped(
+        "q-skip",
+        title="Bangun Sekolah Untuk Ratusan Anak di NTT",
+        reason="Tidak ada clip dengan skor viralitas >= 70.",
+        now=now,
+    )
+    assert updated["status"] == "SKIPPED"
+    assert updated["title"] == "Bangun Sekolah Untuk Ratusan Anak di NTT"
+    assert updated["error_log"] == "Tidak ada clip dengan skor viralitas >= 70."
+    assert updated["processed_at"] == now.isoformat()
+    assert repo.claim_next_queue_item(now=now) is None

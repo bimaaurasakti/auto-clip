@@ -264,6 +264,16 @@ class _LocalFakeRepo:
                 return dict(row)
         raise RuntimeError(f"missing {queue_id}")
 
+    def mark_queue_skipped(self, queue_id: str, *, title: str | None = None, reason: str | None = None):
+        for row in self.queue_rows:
+            if row["id"] == queue_id:
+                row["status"] = "SKIPPED"
+                if title is not None:
+                    row["title"] = title
+                row["error_log"] = reason
+                return dict(row)
+        raise RuntimeError(f"missing {queue_id}")
+
 
 class _LocalFakeStorage:
     def __init__(self) -> None:
@@ -670,3 +680,256 @@ def test_run_cloud_clipper_skips_when_paused_unless_forced_or_url(tmp_path: Path
     )
     assert res_active["status"] == "IDLE"
     assert repo_active.claimed == 1
+
+
+def test_run_cloud_clipper_skips_early_when_stage2_returns_no_candidates(tmp_path: Path) -> None:
+    from worker.main_clipper import run_cloud_clipper
+
+    settings = _make_cloud_settings(tmp_path)
+    repo = _LocalFakeRepo(
+        [
+            {
+                "id": "q-skip-s2",
+                "youtube_url": "https://www.youtube.com/watch?v=4V8JesiPtEs",
+                "youtube_video_id": "4V8JesiPtEs",
+                "queue_order": 1,
+                "status": "QUEUED",
+                "retry_count": 0,
+            }
+        ]
+    )
+    storage = _LocalFakeStorage()
+    ctx, s1, _, _ = _sample_stage_outputs()
+    s2_empty = StageResult(
+        data=Stage2Candidates(
+            candidates=[],
+            skip_reason="Video hanya berisi footage dokumentasi tanpa hook viral.",
+        ),
+        model_name="m2",
+        stage="SCAN",
+        prompt_tokens=20,
+        output_tokens=10,
+    )
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Should not be called when Stage 2 returns 0 candidates")
+
+    result = run_cloud_clipper(
+        settings=settings,
+        repo=repo,
+        storage=storage,
+        genai_client=object(),
+        fetch_context_fn=lambda *a, **k: ctx,
+        stage1_fn=lambda *a, **k: s1,
+        stage2_fn=lambda *a, **k: s2_empty,
+        stage3_fn=fail_if_called,
+        download_fn=fail_if_called,
+        cut_fn=fail_if_called,
+    )
+
+    assert result["status"] == "SKIPPED"
+    assert "footage dokumentasi" in result["skip_reason"]
+    assert repo.queue_rows[0]["status"] == "SKIPPED"
+    assert repo.queue_rows[0]["title"] == "Cloud Test Video"
+    assert "footage dokumentasi" in repo.queue_rows[0]["error_log"]
+    assert len(repo.clips) == 0
+    assert len(storage.uploads) == 0
+    assert len(repo.ai_logs) == 2
+    assert all(log["status"] == "SUCCESS" for log in repo.ai_logs)
+
+
+def test_run_cloud_clipper_skips_on_empty_stage3_and_filters_by_min_virality_score(tmp_path: Path, monkeypatch) -> None:
+    from worker.main_clipper import run_cloud_clipper
+
+    telegram_calls: list[dict] = []
+    monkeypatch.setattr("worker.main_clipper.send_clip_preview", lambda *a, **k: telegram_calls.append({"a": a, "k": k}))
+
+    # Case A: Stage 3 explicitly returns 0 clips
+    settings_a = Settings(
+        **{
+            **_make_cloud_settings(tmp_path / "a").__dict__,
+            "telegram_bot_token": "bot-tok",
+            "telegram_chat_id": "123",
+            "min_virality_score": 70,
+        }
+    )
+    repo_a = _LocalFakeRepo(
+        [{"id": "q-a", "youtube_url": "https://www.youtube.com/watch?v=vid1", "youtube_video_id": "vid1", "queue_order": 1, "status": "QUEUED", "retry_count": 0}]
+    )
+    ctx, s1, s2, _ = _sample_stage_outputs()
+    s3_empty = StageResult(
+        data=Stage3CuratedClips(clips=[], skip_reason="Tidak ada hook yang kuat untuk short-form."),
+        model_name="m3",
+        stage="CURATE",
+        prompt_tokens=30,
+        output_tokens=15,
+    )
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Download/render should not run for skipped video")
+
+    res_a = run_cloud_clipper(
+        settings=settings_a,
+        repo=repo_a,
+        storage=_LocalFakeStorage(),
+        genai_client=object(),
+        fetch_context_fn=lambda *a, **k: ctx,
+        stage1_fn=lambda *a, **k: s1,
+        stage2_fn=lambda *a, **k: s2,
+        stage3_fn=lambda *a, **k: s3_empty,
+        download_fn=fail_if_called,
+        cut_fn=fail_if_called,
+    )
+    assert res_a["status"] == "SKIPPED"
+    assert repo_a.queue_rows[0]["status"] == "SKIPPED"
+    assert "hook yang kuat" in repo_a.queue_rows[0]["error_log"]
+    assert len(repo_a.ai_logs) == 3
+    assert len(telegram_calls) == 0
+
+    # Case B: All clips below min_virality_score (70)
+    repo_b = _LocalFakeRepo(
+        [{"id": "q-b", "youtube_url": "https://www.youtube.com/watch?v=vid1", "youtube_video_id": "vid1", "queue_order": 1, "status": "QUEUED", "retry_count": 0}]
+    )
+    s3_low = StageResult(
+        data=Stage3CuratedClips(
+            clips=[
+                CuratedClip(
+                    rank=1, virality_score=64, start_time=10.0, end_time=35.0,
+                    hook_text="Hook lemah", yt_title="Lemah #Shorts", yt_description="D",
+                    tiktok_caption="T", ig_caption="I", selection_rationale="Weak",
+                ),
+                CuratedClip(
+                    rank=2, virality_score=50, start_time=50.0, end_time=75.0,
+                    hook_text="Hook lebih lemah", yt_title="Lebih lemah #Shorts", yt_description="D",
+                    tiktok_caption="T", ig_caption="I", selection_rationale="Weaker",
+                ),
+            ]
+        ),
+        model_name="m3",
+        stage="CURATE",
+        prompt_tokens=30,
+        output_tokens=15,
+    )
+    res_b = run_cloud_clipper(
+        settings=settings_a,
+        repo=repo_b,
+        storage=_LocalFakeStorage(),
+        genai_client=object(),
+        fetch_context_fn=lambda *a, **k: ctx,
+        stage1_fn=lambda *a, **k: s1,
+        stage2_fn=lambda *a, **k: s2,
+        stage3_fn=lambda *a, **k: s3_low,
+        download_fn=fail_if_called,
+        cut_fn=fail_if_called,
+    )
+    assert res_b["status"] == "SKIPPED"
+    assert repo_b.queue_rows[0]["status"] == "SKIPPED"
+    assert "70" in repo_b.queue_rows[0]["error_log"]
+    assert "64" in repo_b.queue_rows[0]["error_log"]
+    assert len(telegram_calls) == 0
+
+    # Case C: Mixed scores (85 passes, 60 filtered out) -> only rank 1 rendered & uploaded
+    repo_c = _LocalFakeRepo(
+        [{"id": "q-c", "youtube_url": "https://www.youtube.com/watch?v=vid1", "youtube_video_id": "vid1", "queue_order": 1, "status": "QUEUED", "retry_count": 0}]
+    )
+    storage_c = _LocalFakeStorage()
+    s3_mixed = StageResult(
+        data=Stage3CuratedClips(
+            clips=[
+                CuratedClip(
+                    rank=1, virality_score=85, start_time=10.0, end_time=35.0,
+                    hook_text="Hook kuat", yt_title="Kuat #Shorts", yt_description="D",
+                    tiktok_caption="T", ig_caption="I", selection_rationale="Strong",
+                ),
+                CuratedClip(
+                    rank=2, virality_score=60, start_time=50.0, end_time=75.0,
+                    hook_text="Hook lemah", yt_title="Lemah #Shorts", yt_description="D",
+                    tiktok_caption="T", ig_caption="I", selection_rationale="Weak",
+                ),
+            ]
+        ),
+        model_name="m3",
+        stage="CURATE",
+        prompt_tokens=30,
+        output_tokens=15,
+    )
+    downloaded_starts: list[float] = []
+
+    def fake_download(url, start_sec, end_sec, output_dir, **kwargs):
+        downloaded_starts.append(start_sec)
+        p = output_dir / f"seg_{int(start_sec)}.mp4"
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(b"src")
+        return p, start_sec, end_sec
+
+    def fake_cut(src, out, **kwargs):
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_bytes(b"mp4-binary")
+        return out
+
+    res_c = run_cloud_clipper(
+        settings=settings_a,
+        repo=repo_c,
+        storage=storage_c,
+        genai_client=object(),
+        fetch_context_fn=lambda *a, **k: ctx,
+        stage1_fn=lambda *a, **k: s1,
+        stage2_fn=lambda *a, **k: s2,
+        stage3_fn=lambda *a, **k: s3_mixed,
+        download_fn=fake_download,
+        cut_fn=fake_cut,
+    )
+    assert res_c["status"] == "COMPLETED"
+    assert downloaded_starts == [10.0]
+    assert len(repo_c.clips) == 1
+    assert repo_c.clips[0]["yt_title"] == "Kuat #Shorts"
+
+
+def test_run_local_clipper_returns_skipped_manifest_when_all_clips_below_threshold(tmp_path: Path) -> None:
+    settings = Settings(
+        gemini_api_key="key",
+        model_stage1="m1",
+        model_stage2="m2",
+        model_stage3="m3",
+        retry_wait_sec=65,
+        max_retries=3,
+        cookies_path=None,
+        work_dir=tmp_path / "work",
+        output_dir=tmp_path / "out",
+        min_virality_score=75,
+    )
+    ctx, s1, s2, _ = _sample_stage_outputs()
+    s3_low = StageResult(
+        data=Stage3CuratedClips(
+            clips=[
+                CuratedClip(
+                    rank=1, virality_score=60, start_time=10.0, end_time=35.0,
+                    hook_text="Weak", yt_title="Weak #Shorts", yt_description="D",
+                    tiktok_caption="T", ig_caption="I", selection_rationale="Weak",
+                )
+            ]
+        ),
+        model_name="m3",
+        stage="CURATE",
+        prompt_tokens=30,
+        output_tokens=15,
+    )
+
+    def fail_if_called(*args, **kwargs):
+        raise AssertionError("Download/render should not run for skipped local video")
+
+    summary = run_local_clipper(
+        ctx.youtube_url,
+        settings=settings,
+        genai_client=object(),
+        fetch_context_fn=lambda *a, **k: ctx,
+        stage1_fn=lambda *a, **k: s1,
+        stage2_fn=lambda *a, **k: s2,
+        stage3_fn=lambda *a, **k: s3_low,
+        download_fn=fail_if_called,
+        cut_fn=fail_if_called,
+    )
+    assert summary["status"] == "SKIPPED"
+    assert summary["rendered_clips"] == []
+    assert "75" in summary["skip_reason"]
+    assert Path(summary["manifest_path"]).exists()

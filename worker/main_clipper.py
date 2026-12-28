@@ -57,7 +57,7 @@ def _run_pipeline_and_render(
     face_track_fn=analyze_clip_framing_best_effort,
     few_shot_examples: list[dict[str, Any]] | None = None,
     negative_examples: list[dict[str, Any]] | None = None,
-) -> tuple[VideoInputContext, list[tuple[CuratedClip, Path, Path | None, list[dict[str, Any]]]], list[str]]:
+) -> tuple[VideoInputContext, list[tuple[CuratedClip, Path, Path | None, list[dict[str, Any]]]], list[str], str | None]:
     """Run metadata fetch, 3-stage Gemini AI pipeline, and per-clip FFmpeg rendering."""
     settings.work_dir.mkdir(parents=True, exist_ok=True)
     settings.output_dir.mkdir(parents=True, exist_ok=True)
@@ -86,6 +86,12 @@ def _run_pipeline_and_render(
     )
     stage_results.append(s2)
 
+    if not s2.data.candidates:
+        reason = (s2.data.skip_reason or "").strip() or (
+            "Dilewati: AI tidak menemukan momen berpotensi viral pada video ini."
+        )
+        return ctx, [], [], reason
+
     s3_kwargs: dict[str, Any] = {
         "model_name": settings.model_stage3,
         "max_retries": settings.max_retries,
@@ -103,13 +109,32 @@ def _run_pipeline_and_render(
     )
     stage_results.append(s3)
 
+    if not s3.data.clips:
+        reason = (s3.data.skip_reason or "").strip() or (
+            "Dilewati: AI tidak menemukan clip yang memenuhi standar kualitas viral."
+        )
+        return ctx, [], [], reason
+
+    min_virality_score = int(getattr(settings, "min_virality_score", 70))
+    eligible_clips = [c for c in s3.data.clips if c.virality_score >= min_virality_score]
+    if not eligible_clips:
+        max_score = max(c.virality_score for c in s3.data.clips)
+        ai_note = (s3.data.skip_reason or "").strip()
+        reason = (
+            f"Dilewati: semua kandidat ({len(s3.data.clips)} clip) di bawah ambang "
+            f"skor viralitas minimum (< {min_virality_score}; skor tertinggi {max_score})."
+        )
+        if ai_note:
+            reason = f"{reason} {ai_note}"
+        return ctx, [], [], reason
+
     video_out_dir = settings.output_dir / ctx.youtube_video_id
     video_out_dir.mkdir(parents=True, exist_ok=True)
 
-    rendered_items: list[tuple[CuratedClip, Path]] = []
+    rendered_items: list[tuple[CuratedClip, Path, Path | None, list[dict[str, Any]]]] = []
     errors: list[str] = []
 
-    for clip in s3.data.clips:
+    for clip in eligible_clips:
         seg_work_dir = settings.work_dir / f"{ctx.youtube_video_id}_clip_{clip.rank}"
         try:
             src_path, offset_start, _ = download_fn(
@@ -171,7 +196,7 @@ def _run_pipeline_and_render(
     if not rendered_items:
         raise RuntimeError(f"All clips failed to render for {ctx.youtube_video_id}: {errors}")
 
-    return ctx, rendered_items, errors
+    return ctx, rendered_items, errors, None
 
 
 def _format_ai_usage(stage_results: list[StageResult[Any]]) -> list[dict[str, Any]]:
@@ -204,7 +229,7 @@ def run_local_clipper(
     client = genai_client or genai.Client(api_key=settings.gemini_api_key)
     stage_results: list[StageResult[Any]] = []
 
-    ctx, rendered_items, errors = _run_pipeline_and_render(
+    ctx, rendered_items, errors, skip_reason = _run_pipeline_and_render(
         youtube_url,
         settings=settings,
         genai_client=client,
@@ -219,8 +244,10 @@ def run_local_clipper(
     )
 
     video_out_dir = settings.output_dir / ctx.youtube_video_id
+    video_out_dir.mkdir(parents=True, exist_ok=True)
     manifest_path = video_out_dir / "clips_manifest.json"
-    summary = {
+    summary: dict[str, Any] = {
+        "status": "SKIPPED" if skip_reason else "COMPLETED",
         "youtube_video_id": ctx.youtube_video_id,
         "youtube_url": youtube_url,
         "title": ctx.title,
@@ -232,6 +259,8 @@ def run_local_clipper(
         "errors": errors,
         "manifest_path": str(manifest_path),
     }
+    if skip_reason:
+        summary["skip_reason"] = skip_reason
     manifest_path.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
     return summary
 
@@ -306,7 +335,7 @@ def run_cloud_clipper(
             negative_examples = None
 
     try:
-        ctx, rendered_items, errors = _run_pipeline_and_render(
+        ctx, rendered_items, errors, skip_reason = _run_pipeline_and_render(
             target_url,
             settings=settings,
             genai_client=client,
@@ -324,6 +353,19 @@ def run_cloud_clipper(
         video_out_dir = settings.output_dir / ctx.youtube_video_id
 
         sb_repo.insert_ai_logs_from_results(queue_id, stage_results, status="SUCCESS")
+
+        if skip_reason is not None:
+            sb_repo.mark_queue_skipped(queue_id, title=ctx.title, reason=skip_reason)
+            return {
+                "status": "SKIPPED",
+                "queue_id": queue_id,
+                "youtube_video_id": ctx.youtube_video_id,
+                "title": ctx.title,
+                "skip_reason": skip_reason,
+                "ai_usage": _format_ai_usage(stage_results),
+                "uploaded_clips": [],
+                "errors": errors,
+            }
 
         uploaded_clips: list[dict[str, Any]] = []
         for clip, out_path, clean_out_path, subtitle_segments in rendered_items:

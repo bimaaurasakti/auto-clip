@@ -61,6 +61,7 @@ class Settings:
     scheduler_timezone: str = "Asia/Jakarta"
     scheduler_prime_hours: tuple[int, ...] = (12, 18, 20)
     few_shot_top_clips_limit: int = 5
+    min_virality_score: int = 70
 
     @property
     def has_supabase_config(self) -> bool:
@@ -199,6 +200,7 @@ def load_settings(require_gemini_key: bool = True, require_cloud: bool = False) 
         scheduler_timezone=_env_or_default("SMART_SCHEDULER_TIMEZONE", "Asia/Jakarta"),
         scheduler_prime_hours=_parse_prime_hours(_env_or_default("SMART_SCHEDULER_PRIME_HOURS", "12,18,20")),
         few_shot_top_clips_limit=max(0, min(5, int(_env_or_default("FEW_SHOT_TOP_CLIPS_LIMIT", "5")))),
+        min_virality_score=max(0, min(100, int(_env_or_default("MIN_VIRALITY_SCORE", "70")))),
     )
 
     if require_cloud:

@@ -163,6 +163,7 @@ jobs:
           ENABLE_FACE_TRACKING: ${{ vars.ENABLE_FACE_TRACKING || 'true' }}
           FACE_TRACKING_SAMPLE_FPS: ${{ vars.FACE_TRACKING_SAMPLE_FPS || '2.0' }}
           FEW_SHOT_TOP_CLIPS_LIMIT: ${{ vars.FEW_SHOT_TOP_CLIPS_LIMIT || '5' }}
+          MIN_VIRALITY_SCORE: ${{ vars.MIN_VIRALITY_SCORE || '70' }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: |

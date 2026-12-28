@@ -255,3 +255,22 @@ def test_stage3_self_learning_v2_dynamic_duration_and_negative_anti_examples() -
     sent_sys = fake_models.calls[0]["config"].system_instruction or ""
     assert "Negative Anti-Examples" in sent_sys
     assert "36-50s" in sent_sys
+
+
+def test_stage3_prompts_allow_empty_clips_and_curate_parses_skip_reason() -> None:
+    stage1, stage2, _ = _sample_inputs()
+    sys_inst = build_stage3_system_instruction(None)
+    prompt = build_stage3_prompt(stage1, stage2, few_shot_examples=None)
+
+    for text in (sys_inst, prompt):
+        assert "skip_reason" in text
+        assert "empty" in text.lower() or "0" in text
+
+    empty_expected = Stage3CuratedClips(
+        clips=[],
+        skip_reason="Tidak ada momen dengan hook viral yang cukup kuat.",
+    )
+    fake_models = FakeModels(empty_expected)
+    result = run_stage3_curate(SimpleNamespace(models=fake_models), stage1, stage2)
+    assert result.data.clips == []
+    assert result.data.skip_reason == "Tidak ada momen dengan hook viral yang cukup kuat."

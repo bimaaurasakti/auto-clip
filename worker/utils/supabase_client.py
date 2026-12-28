@@ -236,6 +236,31 @@ class SupabaseRepository:
 
         return self._run("mark_queue_failed", _update)
 
+    def mark_queue_skipped(
+        self,
+        queue_id: str,
+        *,
+        title: str | None = None,
+        reason: str | None = None,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Mark a queue item SKIPPED when no viable viral clips meet the quality gate."""
+        payload: dict[str, Any] = {
+            "status": "SKIPPED",
+            "error_log": reason,
+            "processed_at": _utc_now(now).isoformat(),
+        }
+        if title is not None:
+            payload["title"] = title
+
+        def _update() -> dict[str, Any]:
+            resp = self._client.table("video_queue").update(payload).eq("id", queue_id).execute()
+            if not resp.data:
+                raise SupabaseRepoError(f"Queue item '{queue_id}' not found.")
+            return resp.data[0]
+
+        return self._run("mark_queue_skipped", _update)
+
     def insert_clip(
         self,
         *,

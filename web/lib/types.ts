@@ -2,6 +2,7 @@ export const QUEUE_STATUSES = [
   "QUEUED",
   "PROCESSING",
   "COMPLETED",
+  "SKIPPED",
   "FAILED",
   "RETRY_TOMORROW",
 ] as const;

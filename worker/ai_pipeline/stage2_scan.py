@@ -21,13 +21,16 @@ from worker.utils.retry import (
 def build_stage2_prompt(ctx: VideoInputContext, stage1: Stage1Classification) -> str:
     """Build Stage 2 video scanning prompt using video duration and Stage 1 guidance."""
     return (
-        "Scan this video to find 5 to 10 high-retention short-clip candidate moments.\n"
+        "Scan this video to find up to 10 high-retention short-clip candidate moments (aim for 5 to 10 when available).\n"
         f"Video duration: {ctx.duration_seconds:.0f} seconds.\n"
         f"Guidance from Stage 1:\n{stage1.model_dump_json(indent=2)}\n\n"
         "Requirements:\n"
         "- Avoid segments listed in avoid_segments.\n"
         "- Target duration per candidate between min_clip_sec and max_clip_sec.\n"
         "- Provide accurate approx_start_sec, approx_end_sec, visual notes, and dialogue snippet.\n"
+        "- Quality gate: If the video has NO strong viral or high-retention short-clip moments "
+        "(for example, pure B-roll/montage footage with no compelling verbal or visual hook), "
+        "return an empty candidates list ([]) and explain briefly in skip_reason instead of forcing weak segments.\n"
     )
 
 

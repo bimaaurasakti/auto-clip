@@ -1,7 +1,7 @@
 import { NextRequest } from "next/server";
 import { describe, expect, it, vi } from "vitest";
 import type { SupabaseClient } from "@supabase/supabase-js";
-import type { QueueStatus, VideoQueueItem } from "@/lib/types";
+import { QUEUE_STATUSES, type QueueStatus, type VideoQueueItem } from "@/lib/types";
 import { getWebEnv } from "@/lib/env";
 import {
   DuplicateVideoError,
@@ -633,5 +633,69 @@ describe("Queue API & SupabaseWebRepository (/api/queue)", () => {
     expect(delFailedRes.status).toBe(200);
     await expect(delFailedRes.json()).resolves.toEqual({ ok: true });
     expect(state.video_queue.map((r) => r.id)).toEqual(["proc-item"]);
+  });
+
+  it("handles SKIPPED queue items as non-active, non-failed, non-reorderable, and deletable", async () => {
+    expect(QUEUE_STATUSES).toContain("SKIPPED");
+
+    const rows: VideoQueueItem[] = [
+      makeQueueRow({
+        id: "queued-1",
+        status: "QUEUED",
+        queue_order: 1,
+        created_at: "2026-12-28T07:00:00.000Z",
+      }),
+      makeQueueRow({
+        id: "skipped-1",
+        status: "SKIPPED",
+        queue_order: 2,
+        error_log: "Dilewati: semua kandidat di bawah ambang skor viralitas (< 70).",
+        created_at: "2026-12-28T06:00:00.000Z",
+        processed_at: "2026-12-28T08:00:00.000Z",
+      }),
+      makeQueueRow({
+        id: "failed-1",
+        status: "FAILED",
+        queue_order: 3,
+        created_at: "2026-12-28T05:00:00.000Z",
+        processed_at: "2026-12-28T07:30:00.000Z",
+      }),
+    ];
+
+    const { client, state } = createFakeSupabaseClient(rows);
+    const repo = new SupabaseWebRepository(client);
+    const handlers = createQueueHandlers({ repo });
+
+    const getRes = await handlers.GET(new NextRequest("http://localhost:3000/api/queue"));
+    expect(getRes.status).toBe(200);
+    const body = await getRes.json();
+    expect(body.items.map((item: VideoQueueItem) => item.id)).toEqual([
+      "queued-1",
+      "skipped-1",
+      "failed-1",
+    ]);
+    expect(body.summary).toEqual({
+      queuedCount: 1,
+      processingCount: 0,
+      completedCount: 0,
+      failedCount: 1,
+    });
+
+    const patchRes = await handlers.PATCH(
+      new NextRequest("http://localhost:3000/api/queue", {
+        method: "PATCH",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ id: "skipped-1", direction: "up" }),
+      }),
+    );
+    expect([400, 409]).toContain(patchRes.status);
+
+    const delRes = await handlers.DELETE(
+      new NextRequest("http://localhost:3000/api/queue?id=skipped-1", {
+        method: "DELETE",
+      }),
+    );
+    expect(delRes.status).toBe(200);
+    expect(state.video_queue.some((r) => r.id === "skipped-1")).toBe(false);
   });
 });

@@ -65,7 +65,11 @@ class MomentCandidate(BaseModel):
 
 
 class Stage2Candidates(BaseModel):
-    candidates: list[MomentCandidate] = Field(min_length=1, max_length=10)
+    candidates: list[MomentCandidate] = Field(default_factory=list, min_length=0, max_length=10)
+    skip_reason: str | None = Field(
+        default=None,
+        description="Optional reason why the video has no viable short-clip candidates when candidates is empty.",
+    )
 
 
 class CuratedClip(BaseModel):
@@ -93,7 +97,11 @@ class CuratedClip(BaseModel):
 
 
 class Stage3CuratedClips(BaseModel):
-    clips: list[CuratedClip] = Field(min_length=1, max_length=3)
+    clips: list[CuratedClip] = Field(default_factory=list, min_length=0, max_length=3)
+    skip_reason: str | None = Field(
+        default=None,
+        description="Optional reason why no clips were selected when clips is empty.",
+    )
 
 
 class StageResult(BaseModel, Generic[T]):

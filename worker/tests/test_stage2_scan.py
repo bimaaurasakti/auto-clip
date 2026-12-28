@@ -283,3 +283,29 @@ def test_stage2_raises_descriptive_error_when_interaction_output_text_empty() ->
     with pytest.raises(RuntimeError, match="failed.*video unavailable"):
         run_stage2_scan(fake_client, ctx, stage1)
 
+
+def test_stage2_prompt_allows_empty_candidates_and_parses_skip_reason() -> None:
+    from worker.ai_pipeline.stage2_scan import build_stage2_prompt
+
+    ctx, stage1 = _sample_ctx_and_stage1()
+    prompt = build_stage2_prompt(ctx, stage1)
+    assert "empty" in prompt.lower()
+    assert "skip_reason" in prompt
+
+    empty_payload = Stage2Candidates(
+        candidates=[],
+        skip_reason="Video hanya berisi dokumentasi footage tanpa dialog atau hook kuat.",
+    )
+
+    class EmptyCandidatesInteractions:
+        def create(self, **kwargs):
+            return SimpleNamespace(
+                output_text=empty_payload.model_dump_json(),
+                usage=SimpleNamespace(total_input_tokens=250, total_output_tokens=40),
+            )
+
+    fake_client = SimpleNamespace(interactions=EmptyCandidatesInteractions(), models=None)
+    result = run_stage2_scan(fake_client, ctx, stage1)
+    assert result.data.candidates == []
+    assert "dokumentasi footage" in (result.data.skip_reason or "")
+

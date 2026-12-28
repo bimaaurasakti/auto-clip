@@ -760,7 +760,13 @@ export function QueueDashboardClient({
                               </a>
                             </div>
                             {item.error_log && (
-                              <p className="mt-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 font-mono text-xs text-rose-200">
+                              <p
+                                className={
+                                  item.status === "SKIPPED"
+                                    ? "mt-1.5 rounded-md border border-zinc-700/80 bg-zinc-800/60 px-2.5 py-1.5 text-xs text-zinc-300"
+                                    : "mt-1.5 rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 font-mono text-xs text-rose-200"
+                                }
+                              >
                                 {item.error_log}
                               </p>
                             )}
@@ -881,7 +887,13 @@ export function QueueDashboardClient({
                     </div>
 
                     {item.error_log && (
-                      <p className="rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 font-mono text-xs text-rose-200">
+                      <p
+                        className={
+                          item.status === "SKIPPED"
+                            ? "rounded-md border border-zinc-700/80 bg-zinc-800/60 px-2.5 py-1.5 text-xs text-zinc-300"
+                            : "rounded-md border border-rose-500/30 bg-rose-500/10 px-2.5 py-1.5 font-mono text-xs text-rose-200"
+                        }
+                      >
                         {item.error_log}
                       </p>
                     )}

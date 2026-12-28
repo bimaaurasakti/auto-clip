@@ -71,7 +71,29 @@ def test_curated_clip_validates_duration_and_title_length() -> None:
         )
 
 
-def test_stage3_enforces_1_to_3_clips_and_stage_result_wraps() -> None:
+def test_stage2_and_stage3_allow_empty_results_with_skip_reason_and_enforce_max() -> None:
+    empty_s2 = Stage2Candidates(
+        candidates=[],
+        skip_reason="Video hanya berisi footage B-roll tanpa hook verbal maupun visual yang kuat.",
+    )
+    assert empty_s2.candidates == []
+    assert "footage" in (empty_s2.skip_reason or "")
+
+    with pytest.raises(ValidationError):
+        Stage2Candidates(
+            candidates=[
+                MomentCandidate(
+                    candidate_id=i + 1,
+                    approx_start_sec=float(i * 30),
+                    approx_end_sec=float(i * 30 + 25),
+                    hook_reason="h",
+                    visual_notes="v",
+                    dialogue_snippet="d",
+                )
+                for i in range(11)
+            ]
+        )
+
     clip = CuratedClip(
         rank=1,
         virality_score=88,
@@ -94,8 +116,15 @@ def test_stage3_enforces_1_to_3_clips_and_stage_result_wraps() -> None:
     )
     assert wrapped.data.clips[0].rank == 1
 
+    empty_s3 = Stage3CuratedClips(
+        clips=[],
+        skip_reason="Semua kandidat tidak memenuhi standar hook viral.",
+    )
+    assert empty_s3.clips == []
+    assert empty_s3.skip_reason == "Semua kandidat tidak memenuhi standar hook viral."
+
     with pytest.raises(ValidationError):
-        Stage3CuratedClips(clips=[])
+        Stage3CuratedClips(clips=[clip, clip, clip, clip])
 
 
 def test_ai_stage_schemas_are_compatible_with_google_genai_schema_transformer() -> None:

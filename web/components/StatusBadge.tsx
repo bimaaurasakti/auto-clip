@@ -7,6 +7,7 @@ import {
   CloudArrowUp,
   HourglassMedium,
   Prohibit,
+  SkipForward,
   SpinnerGap,
   WarningCircle,
   XCircle,
@@ -38,6 +39,11 @@ const STATUS_META: Record<AnyStatus, StatusMeta> = {
     label: "Selesai",
     classes: "border-emerald-500/40 bg-emerald-500/15 text-emerald-300",
     icon: CheckCircle,
+  },
+  SKIPPED: {
+    label: "Dilewati",
+    classes: "border-zinc-600/70 bg-zinc-800/80 text-zinc-300",
+    icon: SkipForward,
   },
   RETRY_TOMORROW: {
     label: "Coba Besok",

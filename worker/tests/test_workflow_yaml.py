@@ -199,3 +199,4 @@ def test_daily_clipper_workflow_has_early_pause_check_and_force_override() -> No
     worker_step = next(s for s in clip_job["steps"] if s.get("name") == "Run AutoClip Worker")
     assert "--force" in str(worker_step.get("run", ""))
     assert "EVENT_NAME" in worker_step["env"]
+    assert "MIN_VIRALITY_SCORE" in worker_step["env"]

@@ -260,3 +260,19 @@ def test_load_settings_viral_playbook_defaults_and_overrides(monkeypatch: pytest
     assert custom.subtitle_style == "karaoke"
     assert custom.enable_hook_banner is True
     assert custom.enable_camera_zoom is False
+
+
+def test_load_settings_min_virality_score_default_override_and_clamping(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("MIN_VIRALITY_SCORE", raising=False)
+    defaults = load_settings(require_gemini_key=False)
+    assert defaults.min_virality_score == 70
+
+    monkeypatch.setenv("MIN_VIRALITY_SCORE", "82")
+    custom = load_settings(require_gemini_key=False)
+    assert custom.min_virality_score == 82
+
+    monkeypatch.setenv("MIN_VIRALITY_SCORE", "150")
+    assert load_settings(require_gemini_key=False).min_virality_score == 100
+
+    monkeypatch.setenv("MIN_VIRALITY_SCORE", "-10")
+    assert load_settings(require_gemini_key=False).min_virality_score == 0

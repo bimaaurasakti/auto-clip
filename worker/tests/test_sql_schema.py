@@ -67,3 +67,12 @@ def test_subtitle_editor_migration_adds_columns() -> None:
     assert "clean_r2_object_key" in sql
     assert "subtitle_segments" in sql
     assert "JSONB" in sql.upper()
+
+
+def test_video_queue_skipped_migration_allows_skipped_status() -> None:
+    migration_path = Path("supabase/migrations/0005_video_queue_skipped.sql")
+    assert migration_path.exists(), "0005_video_queue_skipped.sql must exist"
+    sql = migration_path.read_text(encoding="utf-8")
+    assert "video_queue" in sql
+    for status in ("QUEUED", "PROCESSING", "COMPLETED", "FAILED", "RETRY_TOMORROW", "SKIPPED"):
+        assert f"'{status}'" in sql
