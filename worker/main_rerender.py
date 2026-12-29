@@ -22,8 +22,16 @@ from worker.media.face_tracker import analyze_clip_framing_best_effort
 from worker.media.subtitle import (
     dicts_to_segments,
     generate_clip_subtitles_with_segments,
+    segments_to_dicts,
     transcribe_to_ass,
     write_ass_from_segments,
+)
+from worker.media.subtitle_learning import (
+    SubtitleMemory,
+    apply_deterministic_rules,
+    build_whisper_conditioning,
+    memory_from_dicts,
+    preserve_edited_words_on_retrim,
 )
 from worker.utils.r2_storage import R2Storage
 from worker.utils.supabase_client import SupabaseRepository
@@ -59,6 +67,8 @@ def run_rerender_clip(
     face_track_fn=analyze_clip_framing_best_effort,
     thumb_fn=extract_thumbnail_frame,
     probe_duration_fn=probe_media_duration_sec,
+    subtitle_memory_loader: Any = None,
+    prev_start_time: float | None = None,
 ) -> dict[str, Any]:
     """Re-trim or re-burn subtitles on an existing clip without calling Gemini AI."""
     sb_repo = repo or SupabaseRepository.from_settings(settings)
@@ -145,6 +155,28 @@ def run_rerender_clip(
                 cookies_path=effective_cookies_path,
             )
 
+            subtitle_memory: SubtitleMemory | None = None
+            hotwords: str | None = None
+            initial_prompt: str | None = None
+            if getattr(settings, "enable_subtitle_learning", True):
+                loader = subtitle_memory_loader
+                if loader is None and hasattr(sb_repo, "get_subtitle_memory"):
+                    loader = lambda ch_id: sb_repo.get_subtitle_memory(ch_id)
+                if loader is not None:
+                    try:
+                        raw_mem = loader(queue_item.get("channel_id"))
+                        subtitle_memory = (
+                            raw_mem if isinstance(raw_mem, SubtitleMemory) else memory_from_dicts(raw_mem)
+                        )
+                        hotwords, initial_prompt = build_whisper_conditioning(subtitle_memory)
+                    except Exception as mem_exc:  # noqa: BLE001
+                        print(
+                            f"[rerender] Warning: failed to load subtitle memory: {mem_exc}",
+                            file=sys.stderr,
+                        )
+                        subtitle_memory = None
+                        hotwords, initial_prompt = None, None
+
             segments_dicts: list[dict[str, Any]] = []
             ass_path: Path | None = None
             if normalized_mode == "subtitle_only" and isinstance(raw_segments, list) and len(raw_segments) > 0:
@@ -155,18 +187,54 @@ def run_rerender_clip(
                     style=subtitle_style,
                 )
             elif subtitle_fn is transcribe_to_ass:
+                sub_kwargs: dict[str, Any] = {
+                    "clip_start_sec": start_time,
+                    "clip_end_sec": end_time,
+                    "source_offset_sec": offset_start,
+                    "enabled": getattr(settings, "enable_subtitles", True),
+                    "model_size": getattr(settings, "whisper_model_size", "small"),
+                    "device": getattr(settings, "whisper_device", "cpu"),
+                    "compute_type": getattr(settings, "whisper_compute_type", "int8"),
+                    "style": subtitle_style,
+                }
+                if initial_prompt:
+                    sub_kwargs["initial_prompt"] = initial_prompt
+                if hotwords:
+                    sub_kwargs["hotwords"] = hotwords
                 ass_path, segments_dicts = generate_clip_subtitles_with_segments(
                     src_path,
                     seg_work_dir,
-                    clip_start_sec=start_time,
-                    clip_end_sec=end_time,
-                    source_offset_sec=offset_start,
-                    enabled=getattr(settings, "enable_subtitles", True),
-                    model_size=getattr(settings, "whisper_model_size", "small"),
-                    device=getattr(settings, "whisper_device", "cpu"),
-                    compute_type=getattr(settings, "whisper_compute_type", "int8"),
-                    style=subtitle_style,
+                    **sub_kwargs,
                 )
+                if segments_dicts:
+                    parsed_new = dicts_to_segments(segments_dicts)
+                    corrected = parsed_new
+                    if subtitle_memory is not None and getattr(settings, "enable_subtitle_learning", True):
+                        corrected = apply_deterministic_rules(corrected, subtitle_memory.rules)
+                    if (
+                        int(clip.get("subtitle_edit_count") or 0) > 0
+                        and isinstance(raw_segments, list)
+                        and len(raw_segments) > 0
+                    ):
+                        start_delta = (
+                            (float(prev_start_time) - start_time)
+                            if prev_start_time is not None
+                            else 0.0
+                        )
+                        corrected = preserve_edited_words_on_retrim(
+                            dicts_to_segments(raw_segments),
+                            corrected,
+                            start_delta_sec=start_delta,
+                        )
+                    if corrected != parsed_new:
+                        segments_dicts = segments_to_dicts(corrected)
+                        updated_ass = write_ass_from_segments(
+                            corrected,
+                            seg_work_dir / "subtitles.ass",
+                            style=subtitle_style,
+                        )
+                        if updated_ass is not None:
+                            ass_path = updated_ass
             else:
                 from worker.media.subtitle import generate_clip_subtitles_best_effort
 
@@ -294,10 +362,21 @@ def main(argv: list[str] | None = None) -> int:
         choices=["auto", "subtitle_only", "full"],
         help="Rerender mode: auto (fast-path if clean clip exists), subtitle_only, or full",
     )
+    parser.add_argument(
+        "--prev-start-time",
+        type=float,
+        default=None,
+        help="Previous clip start_time in seconds (used to preserve edited subtitles on re-trim)",
+    )
     args = parser.parse_args(argv)
 
     settings = load_settings(require_gemini_key=False, require_cloud=True)
-    result = run_rerender_clip(args.clip_id, mode=args.mode, settings=settings)
+    result = run_rerender_clip(
+        args.clip_id,
+        mode=args.mode,
+        prev_start_time=args.prev_start_time,
+        settings=settings,
+    )
     print(json.dumps(result, ensure_ascii=False, indent=2, default=str))
     return 0
 

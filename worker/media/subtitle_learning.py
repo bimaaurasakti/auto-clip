@@ -370,3 +370,58 @@ def post_correct_with_gemini(
         SubtitleSegment(start=seg.start, end=seg.end, words=updated_words_per_seg[s_idx])
         for s_idx, seg in enumerate(segments)
     ]
+
+
+def preserve_edited_words_on_retrim(
+    old_segments: Sequence[SubtitleSegment],
+    new_segments: Sequence[SubtitleSegment],
+    *,
+    start_delta_sec: float = 0.0,
+    max_time_diff_sec: float = 0.45,
+) -> list[SubtitleSegment]:
+    """Preserve user-edited word text from old_segments onto new_segments after re-trim.
+
+    start_delta_sec = prev_start_time - new_start_time (positive shifts old words later,
+    negative shifts old words earlier when the clip start boundary moves).
+    Newly extended head/tail words from new_segments are always kept untouched.
+    """
+    if not old_segments or not new_segments:
+        return list(new_segments)
+
+    shifted_old_words: list[tuple[float, float, str]] = []
+    for seg in old_segments:
+        for w in seg.words:
+            text = w.word.strip()
+            if not text:
+                continue
+            s = float(w.start) + start_delta_sec
+            e = float(w.end) + start_delta_sec
+            if e <= 0.0:
+                continue
+            shifted_old_words.append((max(0.0, s), e, text))
+
+    if not shifted_old_words:
+        return list(new_segments)
+
+    used_indices: set[int] = set()
+    merged: list[SubtitleSegment] = []
+    for seg in new_segments:
+        new_words: list[WordTiming] = []
+        for nw in seg.words:
+            best_idx: int | None = None
+            best_diff = max_time_diff_sec + 1e-9
+            for idx, (os_t, _oe_t, _ot) in enumerate(shifted_old_words):
+                if idx in used_indices:
+                    continue
+                diff = abs(os_t - float(nw.start))
+                if diff <= max_time_diff_sec and diff < best_diff:
+                    best_diff = diff
+                    best_idx = idx
+            if best_idx is not None:
+                used_indices.add(best_idx)
+                preserved_text = shifted_old_words[best_idx][2]
+                new_words.append(WordTiming(word=preserved_text, start=nw.start, end=nw.end))
+            else:
+                new_words.append(nw)
+        merged.append(SubtitleSegment(start=seg.start, end=seg.end, words=new_words))
+    return merged

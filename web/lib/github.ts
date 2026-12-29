@@ -160,6 +160,7 @@ export type RerenderMode = "auto" | "subtitle_only" | "full";
 
 export interface TriggerRerenderClipOptions extends TriggerPublishClipOptions {
   mode?: RerenderMode;
+  prevStartTime?: number;
 }
 
 export async function triggerRerenderClipWorkflow(
@@ -174,6 +175,9 @@ export async function triggerRerenderClipWorkflow(
   const inputs: Record<string, string> = { clip_id: normalizedClipId };
   if (options.mode) {
     inputs.mode = options.mode;
+  }
+  if (typeof options.prevStartTime === "number" && Number.isFinite(options.prevStartTime)) {
+    inputs.prev_start_time = String(options.prevStartTime);
   }
 
   const ref = await dispatchGithubWorkflow(

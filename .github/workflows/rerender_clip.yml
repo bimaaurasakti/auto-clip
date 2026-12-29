@@ -27,6 +27,11 @@ on:
         options:
           - self-hosted
           - cloud
+      prev_start_time:
+        description: "Optional previous start_time (seconds) for preserving edited subtitles on re-trim"
+        required: false
+        default: ""
+        type: string
 
 jobs:
   rerender:
@@ -80,6 +85,7 @@ jobs:
         env:
           INPUT_CLIP_ID: ${{ github.event.inputs.clip_id }}
           INPUT_MODE: ${{ github.event.inputs.mode || 'auto' }}
+          INPUT_PREV_START_TIME: ${{ github.event.inputs.prev_start_time || '' }}
           YOUTUBE_COOKIES_TXT: ${{ secrets.YOUTUBE_COOKIES_TXT }}
           YT_DLP_PROXY: ${{ secrets.YT_DLP_PROXY }}
           YT_DLP_POT_BASE_URL: ${{ github.event.inputs.runner_target == 'cloud' && 'http://127.0.0.1:4416' || '' }}
@@ -92,6 +98,7 @@ jobs:
           R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
           WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || '' }}
           ENABLE_SUBTITLES: ${{ vars.ENABLE_SUBTITLES || 'true' }}
+          ENABLE_SUBTITLE_LEARNING: ${{ vars.ENABLE_SUBTITLE_LEARNING || 'true' }}
           SUBTITLE_STYLE: ${{ vars.SUBTITLE_STYLE || 'viral' }}
           ENABLE_HOOK_BANNER: ${{ vars.ENABLE_HOOK_BANNER || 'false' }}
           ENABLE_CAMERA_ZOOM: ${{ vars.ENABLE_CAMERA_ZOOM || 'true' }}
@@ -102,7 +109,11 @@ jobs:
           if (Test-Path "C:\bima\Projects\Python\AutoClip\.venv\Scripts") {
             $env:PATH = "C:\bima\Projects\Python\AutoClip\.venv\Scripts;$env:PATH"
           }
-          python -m worker.main_rerender --clip-id "$env:INPUT_CLIP_ID" --mode "$env:INPUT_MODE"
+          $rerenderArgs = @("-m", "worker.main_rerender", "--clip-id", "$env:INPUT_CLIP_ID", "--mode", "$env:INPUT_MODE")
+          if ($env:INPUT_PREV_START_TIME -and $env:INPUT_PREV_START_TIME.Trim() -ne "") {
+            $rerenderArgs += @("--prev-start-time", "$env:INPUT_PREV_START_TIME")
+          }
+          python @rerenderArgs
 
       - name: Run Rerender Worker (Linux/macOS)
         if: runner.os != 'Windows'
@@ -110,6 +121,7 @@ jobs:
         env:
           INPUT_CLIP_ID: ${{ github.event.inputs.clip_id }}
           INPUT_MODE: ${{ github.event.inputs.mode || 'auto' }}
+          INPUT_PREV_START_TIME: ${{ github.event.inputs.prev_start_time || '' }}
           YOUTUBE_COOKIES_TXT: ${{ secrets.YOUTUBE_COOKIES_TXT }}
           YT_DLP_PROXY: ${{ secrets.YT_DLP_PROXY }}
           YT_DLP_POT_BASE_URL: ${{ github.event.inputs.runner_target == 'cloud' && 'http://127.0.0.1:4416' || '' }}
@@ -122,6 +134,7 @@ jobs:
           R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
           WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || '' }}
           ENABLE_SUBTITLES: ${{ vars.ENABLE_SUBTITLES || 'true' }}
+          ENABLE_SUBTITLE_LEARNING: ${{ vars.ENABLE_SUBTITLE_LEARNING || 'true' }}
           SUBTITLE_STYLE: ${{ vars.SUBTITLE_STYLE || 'viral' }}
           ENABLE_HOOK_BANNER: ${{ vars.ENABLE_HOOK_BANNER || 'false' }}
           ENABLE_CAMERA_ZOOM: ${{ vars.ENABLE_CAMERA_ZOOM || 'true' }}
@@ -129,7 +142,11 @@ jobs:
           ENABLE_FACE_TRACKING: ${{ vars.ENABLE_FACE_TRACKING || 'true' }}
           FACE_TRACKING_SAMPLE_FPS: ${{ vars.FACE_TRACKING_SAMPLE_FPS || '2.0' }}
         run: |
-          python -m worker.main_rerender --clip-id "$INPUT_CLIP_ID" --mode "$INPUT_MODE"
+          if [ -n "$INPUT_PREV_START_TIME" ]; then
+            python -m worker.main_rerender --clip-id "$INPUT_CLIP_ID" --mode "$INPUT_MODE" --prev-start-time "$INPUT_PREV_START_TIME"
+          else
+            python -m worker.main_rerender --clip-id "$INPUT_CLIP_ID" --mode "$INPUT_MODE"
+          fi
 
       - name: Cleanup PO Token provider
         if: always() && github.event.inputs.runner_target == 'cloud'

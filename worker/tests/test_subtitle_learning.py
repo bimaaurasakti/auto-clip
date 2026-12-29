@@ -125,3 +125,55 @@ def test_memory_from_dicts_parses_rules_and_examples() -> None:
     assert len(mem.deterministic_rules) == 1
     assert mem.hotword_terms == ["Supabase"]
     assert mem.few_shot_examples == [{"wrong": "supabes", "right": "Supabase"}]
+
+
+def test_preserve_edited_words_on_retrim_keeps_edits_and_new_tail_and_shifts_delta() -> None:
+    from worker.media.subtitle import SubtitleSegment, WordTiming
+    from worker.media.subtitle_learning import preserve_edited_words_on_retrim
+
+    old_segments = [
+        SubtitleSegment(
+            start=1.0,
+            end=2.0,
+            words=[
+                WordTiming(word="bisnis", start=1.0, end=1.4),
+                WordTiming(word="riilnya", start=1.5, end=2.0),
+            ],
+        )
+    ]
+    new_segments = [
+        SubtitleSegment(
+            start=1.0,
+            end=2.0,
+            words=[
+                WordTiming(word="bisnis", start=1.05, end=1.45),
+                WordTiming(word="serialnya", start=1.55, end=2.05),
+            ],
+        ),
+        SubtitleSegment(
+            start=5.0,
+            end=6.0,
+            words=[WordTiming(word="baru", start=5.0, end=6.0)],
+        ),
+    ]
+    merged = preserve_edited_words_on_retrim(old_segments, new_segments, start_delta_sec=0.0)
+    assert [w.word for w in merged[0].words] == ["bisnis", "riilnya"]
+    assert [w.word for w in merged[1].words] == ["baru"]
+
+    # Negative start_delta_sec: clip start moved later by 2s (prev=10, new=12 -> delta=-2)
+    old_shifted = [
+        SubtitleSegment(
+            start=5.0,
+            end=6.0,
+            words=[WordTiming(word="riilnya", start=5.0, end=6.0)],
+        )
+    ]
+    new_shifted = [
+        SubtitleSegment(
+            start=3.0,
+            end=4.0,
+            words=[WordTiming(word="serialnya", start=3.1, end=4.0)],
+        )
+    ]
+    merged_shifted = preserve_edited_words_on_retrim(old_shifted, new_shifted, start_delta_sec=-2.0)
+    assert merged_shifted[0].words[0].word == "riilnya"

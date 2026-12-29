@@ -502,7 +502,11 @@ describe("Clip Validation Actions API (/api/clips/[id]/approve & /api/clips/[id]
     expect(okBody.item.start_time).toBe(18.5);
     expect(okBody.item.end_time).toBe(50.5);
     expect(triggerRerenderMock).toHaveBeenCalledWith(
-      expect.objectContaining({ clipId: "clip-retrim-1", mode: "full" }),
+      expect.objectContaining({
+        clipId: "clip-retrim-1",
+        mode: "full",
+        prevStartTime: 15,
+      }),
     );
 
     // 3. GitHub failure -> 502 and rolls back timestamps

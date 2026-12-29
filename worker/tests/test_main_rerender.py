@@ -475,3 +475,127 @@ def test_run_rerender_clip_auto_mode_uses_fast_path_when_clean_duration_matches(
     download_mock.assert_not_called()
     cut_mock.assert_not_called()
     burn_mock.assert_called_once()
+
+
+def test_run_rerender_clip_full_mode_applies_memory_and_preserves_edited_words(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import worker.main_rerender as mr
+
+    settings = _make_settings(tmp_path)
+    clip_id = "clip-preserve-1"
+    queue_id = "queue-preserve-1"
+
+    repo = MagicMock()
+    repo.get_clip.return_value = {
+        "id": clip_id,
+        "queue_id": queue_id,
+        "start_time": 10.0,
+        "end_time": 40.0,
+        "r2_object_key": "clips/abc123def45/clip_1.mp4",
+        "subtitle_edit_count": 3,
+        "subtitle_segments": [
+            {
+                "start": 1.0,
+                "end": 2.0,
+                "words": [
+                    {"word": "bisnis", "start": 1.0, "end": 1.4},
+                    {"word": "riilnya", "start": 1.5, "end": 2.0},
+                ],
+            }
+        ],
+        "hook_text": "Hook",
+        "validation_status": "PENDING_REVIEW",
+    }
+    repo.get_queue_item.return_value = {
+        "id": queue_id,
+        "youtube_url": "https://www.youtube.com/watch?v=abc123def45",
+        "youtube_video_id": "abc123def45",
+        "channel_id": "ch-1",
+    }
+    repo.get_subtitle_memory.return_value = {
+        "rules": [
+            {
+                "wrong_text": "sahm",
+                "correct_text": "saham",
+                "scope": "GLOBAL",
+                "occurrence_count": 5,
+                "is_active": True,
+                "auto_apply_rule": True,
+            }
+        ],
+        "few_shot_examples": [],
+    }
+    repo.update_clip.return_value = {"id": clip_id}
+
+    storage = MagicMock()
+    storage.upload_mp4.return_value = SimpleNamespace(
+        object_key="clips/abc123def45/retrim_clip-pre.mp4",
+        public_url="https://pub-demo.r2.dev/clips/abc123def45/retrim_clip-pre.mp4",
+    )
+
+    seen_sub_kwargs: dict[str, object] = {}
+
+    def fake_gen_subs(src_path, work_dir, **kwargs):
+        seen_sub_kwargs.update(kwargs)
+        ass_p = work_dir / "subtitles.ass"
+        ass_p.parent.mkdir(parents=True, exist_ok=True)
+        ass_p.write_text("initial", encoding="utf-8")
+        return ass_p, [
+            {
+                "start": 1.0,
+                "end": 2.0,
+                "words": [
+                    {"word": "bisnis", "start": 1.02, "end": 1.42},
+                    {"word": "serialnya", "start": 1.52, "end": 2.02},
+                ],
+            },
+            {
+                "start": 25.0,
+                "end": 26.0,
+                "words": [
+                    {"word": "beli", "start": 25.0, "end": 25.4},
+                    {"word": "sahm", "start": 25.5, "end": 26.0},
+                ],
+            },
+        ]
+
+    monkeypatch.setattr(mr, "generate_clip_subtitles_with_segments", fake_gen_subs)
+
+    captured_ass: list[str] = []
+
+    def fake_burn(clean_p: Path, out_p: Path, ass_p: Path) -> Path:
+        captured_ass.append(ass_p.read_text(encoding="utf-8"))
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_bytes(b"burned")
+        return out_p
+
+    result = mr.run_rerender_clip(
+        clip_id,
+        mode="full",
+        prev_start_time=10.0,
+        settings=settings,
+        repo=repo,
+        storage=storage,
+        download_fn=lambda url, s, e, wd, cookies_path=None: (
+            wd.mkdir(parents=True, exist_ok=True),
+            (wd / "seg.mp4").write_bytes(b"raw"),
+            (wd / "seg.mp4", 5.0, 45.0),
+        )[-1],
+        cut_fn=lambda src, out, **kw: (
+            out.parent.mkdir(parents=True, exist_ok=True),
+            out.write_bytes(b"clean"),
+            out,
+        )[-1],
+        burn_fn=fake_burn,
+        face_track_fn=lambda *a, **kw: None,
+    )
+
+    assert result["mode"] == "full"
+    assert "saham" in str(seen_sub_kwargs.get("hotwords") or "")
+    update_payload = repo.update_clip.call_args[0][1]
+    segs = update_payload["subtitle_segments"]
+    assert segs[0]["words"][1]["word"] == "riilnya"
+    assert segs[1]["words"][1]["word"] == "saham"
+    assert captured_ass and "RIILNYA" in captured_ass[0] and "SAHAM" in captured_ass[0]
