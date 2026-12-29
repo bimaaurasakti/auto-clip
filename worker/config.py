@@ -52,7 +52,7 @@ class Settings:
     whisper_compute_type: str = "int8"
     enable_hook_banner: bool = False
     enable_camera_zoom: bool = True
-    watermark_text: str | None = "@AutoClip"
+    watermark_text: str | None = None
     telegram_bot_token: str | None = None
     telegram_chat_id: str | None = None
     enable_face_tracking: bool = True
@@ -195,7 +195,7 @@ def load_settings(require_gemini_key: bool = True, require_cloud: bool = False) 
         whisper_compute_type=_env_or_default("WHISPER_COMPUTE_TYPE", "int8"),
         enable_hook_banner=_env_or_default("ENABLE_HOOK_BANNER", "false").lower() in {"1", "true", "yes", "on"},
         enable_camera_zoom=_env_or_default("ENABLE_CAMERA_ZOOM", "true").lower() in {"1", "true", "yes", "on"},
-        watermark_text=_optional_env("WATERMARK_TEXT") if os.getenv("WATERMARK_TEXT") is not None else "@AutoClip",
+        watermark_text=_optional_env("WATERMARK_TEXT"),
         telegram_bot_token=_optional_env("TELEGRAM_BOT_TOKEN"),
         telegram_chat_id=_optional_env("TELEGRAM_CHAT_ID"),
         enable_face_tracking=_env_or_default("ENABLE_FACE_TRACKING", "true").lower() in {"1", "true", "yes", "on"},

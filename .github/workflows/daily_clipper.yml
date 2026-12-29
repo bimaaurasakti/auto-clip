@@ -175,7 +175,7 @@ jobs:
           R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
           R2_BUCKET_NAME: ${{ secrets.R2_BUCKET_NAME }}
           R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
-          WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || '@AutoClip' }}
+          WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || '' }}
           ENABLE_SUBTITLES: ${{ vars.ENABLE_SUBTITLES || 'true' }}
           ENABLE_SUBTITLE_LEARNING: ${{ vars.ENABLE_SUBTITLE_LEARNING || 'true' }}
           ENABLE_SUBTITLE_LLM_POSTCORRECT: ${{ vars.ENABLE_SUBTITLE_LLM_POSTCORRECT || 'true' }}

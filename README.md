@@ -26,7 +26,7 @@ Admin (Vercel Dashboard / Telegram) ──▶ Approve / Re-Trim / Reject
 
 | Workflow | Jadwal / Trigger | Fungsi |
 |---|---|---|
-| `daily_clipper.yml` | Harian `00:00 UTC` (`07:00 WIB`) + `workflow_dispatch` | Klaim 1 antrean FIFO dari Supabase, jalankan 3-stage Gemini (`gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-4-hydrogen` + *few-shot* analitik), render 9:16 (*face-tracking* / *split-screen*, *hook banner*, watermark, subtitle `.ass`), unggah ke R2, simpan `PENDING_REVIEW`, kirim pratinjau Telegram opsional. |
+| `daily_clipper.yml` | Harian `00:00 UTC` (`07:00 WIB`) + `workflow_dispatch` | Klaim 1 antrean FIFO dari Supabase, jalankan 3-stage Gemini (`gemini-3.5-flash-lite` → `gemini-3.8-flash` → `gemini-4-hydrogen` + *few-shot* analitik), render 9:16 (*face-tracking* / *split-screen*, *hook banner* opsional, watermark opsional, subtitle `.ass`), unggah ke R2, simpan `PENDING_REVIEW`, kirim pratinjau Telegram opsional. |
 | `publish_clip.yml` | Setiap jam (`0 * * * *`) + `workflow_dispatch` (`clip_id`) | Publikasi paralel ke YouTube Shorts, Instagram Reels, dan TikTok. Mode cron (`--process-due`) memproses klip terjadwal (**Smart Scheduler**). Objek `.mp4` di R2 otomatis dihapus hanya jika seluruh target platform selesai (`PUBLISHED`/`SKIPPED`). |
 | `rerender_clip.yml` | `workflow_dispatch` (`clip_id`) | **Re-Trim** timestamp baru tanpa memanggil ulang Gemini AI; render ulang segmen, unggah key R2 baru (bebas cache CDN), dan hapus objek R2 lama. |
 | `rss_ingest.yml` | Setiap 6 jam (`0 */6 * * *`) + `workflow_dispatch` | Memantau tabel `monitored_channels` via Atom RSS Feed YouTube dan melakukan *enqueue* idempoten ke `video_queue`. |
@@ -79,7 +79,7 @@ Masuk ke **Settings → Secrets and variables → Actions**:
 - `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`
 
 **Variables (Opsional, nilai default sudah aman):**
-- `WATERMARK_TEXT` (`@AutoClip`), `ENABLE_SUBTITLES` (`true`), `WHISPER_MODEL_SIZE` (`small`)
+- `WATERMARK_TEXT` (kosong / nonaktif), `ENABLE_SUBTITLES` (`true`), `WHISPER_MODEL_SIZE` (`small`)
 - `ENABLE_FACE_TRACKING` (`true`), `FACE_TRACKING_SAMPLE_FPS` (`2.0`), `FEW_SHOT_TOP_CLIPS_LIMIT` (`5`)
 - `YT_PRIVACY_STATUS` (`private`), `IG_GRAPH_BASE_URL` (`https://graph.facebook.com/v21.0`)
 - `TIKTOK_POST_MODE` (`inbox`), `TIKTOK_PRIVACY_LEVEL` (`SELF_ONLY`), `TIKTOK_UPLOAD_SOURCE` (`FILE_UPLOAD`)

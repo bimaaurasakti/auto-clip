@@ -209,3 +209,10 @@ def test_daily_clipper_workflow_has_early_pause_check_and_force_override() -> No
     assert "EVENT_NAME" in worker_step["env"]
     assert "INPUT_SOURCE" in worker_step["env"]
     assert "MIN_VIRALITY_SCORE" in worker_step["env"]
+
+
+def test_workflows_disable_default_autoclip_watermark() -> None:
+    for wf_name in ("daily_clipper.yml", "rerender_clip.yml"):
+        wf_text = Path(f".github/workflows/{wf_name}").read_text(encoding="utf-8")
+        assert "@AutoClip" not in wf_text, f"{wf_name} should not default WATERMARK_TEXT to @AutoClip"
+        assert "WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || '' }}" in wf_text

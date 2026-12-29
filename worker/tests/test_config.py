@@ -276,3 +276,14 @@ def test_load_settings_min_virality_score_default_override_and_clamping(monkeypa
 
     monkeypatch.setenv("MIN_VIRALITY_SCORE", "-10")
     assert load_settings(require_gemini_key=False).min_virality_score == 0
+
+
+def test_load_settings_watermark_defaults_to_none_and_allows_override(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("WATERMARK_TEXT", raising=False)
+    assert load_settings(require_gemini_key=False).watermark_text is None
+
+    monkeypatch.setenv("WATERMARK_TEXT", "   ")
+    assert load_settings(require_gemini_key=False).watermark_text is None
+
+    monkeypatch.setenv("WATERMARK_TEXT", "@Custom")
+    assert load_settings(require_gemini_key=False).watermark_text == "@Custom"
