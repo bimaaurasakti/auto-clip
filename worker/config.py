@@ -62,6 +62,10 @@ class Settings:
     scheduler_prime_hours: tuple[int, ...] = (12, 18, 20)
     few_shot_top_clips_limit: int = 5
     min_virality_score: int = 70
+    enable_subtitle_learning: bool = True
+    enable_subtitle_llm_postcorrect: bool = True
+    subtitle_auto_apply_threshold: int = 2
+    subtitle_few_shot_limit: int = 10
 
     @property
     def has_supabase_config(self) -> bool:
@@ -201,6 +205,10 @@ def load_settings(require_gemini_key: bool = True, require_cloud: bool = False) 
         scheduler_prime_hours=_parse_prime_hours(_env_or_default("SMART_SCHEDULER_PRIME_HOURS", "12,18,20")),
         few_shot_top_clips_limit=max(0, min(5, int(_env_or_default("FEW_SHOT_TOP_CLIPS_LIMIT", "5")))),
         min_virality_score=max(0, min(100, int(_env_or_default("MIN_VIRALITY_SCORE", "70")))),
+        enable_subtitle_learning=_env_or_default("ENABLE_SUBTITLE_LEARNING", "true").lower() in {"1", "true", "yes", "on"},
+        enable_subtitle_llm_postcorrect=_env_or_default("ENABLE_SUBTITLE_LLM_POSTCORRECT", "true").lower() in {"1", "true", "yes", "on"},
+        subtitle_auto_apply_threshold=max(1, min(10, int(_env_or_default("SUBTITLE_AUTO_APPLY_THRESHOLD", "2")))),
+        subtitle_few_shot_limit=max(0, min(30, int(_env_or_default("SUBTITLE_FEW_SHOT_LIMIT", "10")))),
     )
 
     if require_cloud:

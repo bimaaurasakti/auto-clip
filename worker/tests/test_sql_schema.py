@@ -76,3 +76,28 @@ def test_video_queue_skipped_migration_allows_skipped_status() -> None:
     assert "video_queue" in sql
     for status in ("QUEUED", "PROCESSING", "COMPLETED", "FAILED", "RETRY_TOMORROW", "SKIPPED"):
         assert f"'{status}'" in sql
+
+
+def test_subtitle_learning_migration_defines_tables_and_rls() -> None:
+    migration_path = Path("supabase/migrations/0007_subtitle_learning.sql")
+    assert migration_path.exists(), "0007_subtitle_learning.sql must exist"
+    sql = migration_path.read_text(encoding="utf-8")
+
+    for snippet in (
+        "channel_id",
+        "channel_name",
+        "raw_subtitle_segments",
+        "subtitle_edit_count",
+        "subtitle_corrections",
+        "subtitle_edit_logs",
+        "auto_apply_rule",
+        "occurrence_count",
+    ):
+        assert snippet in sql, f"Missing {snippet} in 0007_subtitle_learning.sql"
+
+    for table in ("subtitle_corrections", "subtitle_edit_logs"):
+        assert re.search(
+            rf"ALTER\s+TABLE\s+(?:public\.)?{table}\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY\s*;",
+            sql,
+            re.IGNORECASE,
+        ), f"RLS must be enabled on {table}"

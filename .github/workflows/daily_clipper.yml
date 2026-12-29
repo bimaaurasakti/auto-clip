@@ -177,6 +177,9 @@ jobs:
           R2_PUBLIC_URL: ${{ secrets.R2_PUBLIC_URL }}
           WATERMARK_TEXT: ${{ vars.WATERMARK_TEXT || '@AutoClip' }}
           ENABLE_SUBTITLES: ${{ vars.ENABLE_SUBTITLES || 'true' }}
+          ENABLE_SUBTITLE_LEARNING: ${{ vars.ENABLE_SUBTITLE_LEARNING || 'true' }}
+          ENABLE_SUBTITLE_LLM_POSTCORRECT: ${{ vars.ENABLE_SUBTITLE_LLM_POSTCORRECT || 'true' }}
+          SUBTITLE_AUTO_APPLY_THRESHOLD: ${{ vars.SUBTITLE_AUTO_APPLY_THRESHOLD || '2' }}
           SUBTITLE_STYLE: ${{ vars.SUBTITLE_STYLE || 'viral' }}
           ENABLE_HOOK_BANNER: ${{ vars.ENABLE_HOOK_BANNER || 'false' }}
           ENABLE_CAMERA_ZOOM: ${{ vars.ENABLE_CAMERA_ZOOM || 'true' }}

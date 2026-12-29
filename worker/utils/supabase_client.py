@@ -227,6 +227,8 @@ class SupabaseRepository:
         queue_id: str,
         *,
         title: str | None = None,
+        channel_id: str | None = None,
+        channel_name: str | None = None,
         error_log: str | None = None,
         now: datetime | None = None,
     ) -> dict[str, Any]:
@@ -238,6 +240,10 @@ class SupabaseRepository:
         }
         if title is not None:
             payload["title"] = title
+        if channel_id is not None:
+            payload["channel_id"] = channel_id
+        if channel_name is not None:
+            payload["channel_name"] = channel_name
 
         def _update() -> dict[str, Any]:
             resp = self._client.table("video_queue").update(payload).eq("id", queue_id).execute()
@@ -333,6 +339,7 @@ class SupabaseRepository:
         thumbnail_r2_object_key: str | None = None,
         cover_timestamp_ms: int | None = None,
         subtitle_segments: Sequence[dict[str, Any]] | None = None,
+        raw_subtitle_segments: Sequence[dict[str, Any]] | None = None,
         validation_status: str = "PENDING_REVIEW",
         target_platforms: Sequence[str] | None = None,
     ) -> dict[str, Any]:
@@ -352,6 +359,8 @@ class SupabaseRepository:
             "target_platforms": list(target_platforms) if target_platforms is not None else list(DEFAULT_TARGET_PLATFORMS),
             "subtitle_segments": list(subtitle_segments) if subtitle_segments is not None else [],
         }
+        if raw_subtitle_segments is not None:
+            payload["raw_subtitle_segments"] = list(raw_subtitle_segments)
         if clean_r2_object_key is not None:
             payload["clean_r2_object_key"] = clean_r2_object_key
         if thumbnail_url is not None:
@@ -361,6 +370,65 @@ class SupabaseRepository:
         if cover_timestamp_ms is not None:
             payload["cover_timestamp_ms"] = cover_timestamp_ms
         return self.insert_clip_record(payload)
+
+    def get_subtitle_memory(
+        self,
+        channel_id: str | None = None,
+        *,
+        few_shot_limit: int = 10,
+    ) -> dict[str, Any]:
+        """Fetch active Global + Per-Channel subtitle corrections and recent edit examples."""
+        def _query() -> dict[str, Any]:
+            rules_query = (
+                self._client.table("subtitle_corrections")
+                .select("*")
+                .eq("is_active", True)
+                .order("occurrence_count", desc=True)
+                .limit(200)
+            )
+            if channel_id:
+                rules_query = rules_query.or_(f"scope.eq.GLOBAL,channel_id.eq.{channel_id}")
+            else:
+                rules_query = rules_query.eq("scope", "GLOBAL")
+            rules_resp = rules_query.execute()
+
+            few_shot_examples: list[dict[str, str]] = []
+            if few_shot_limit > 0:
+                logs_query = (
+                    self._client.table("subtitle_edit_logs")
+                    .select("replacements,channel_id,created_at")
+                    .order("created_at", desc=True)
+                    .limit(max(20, few_shot_limit * 2))
+                )
+                logs_resp = logs_query.execute()
+                rows = list(logs_resp.data or [])
+                if channel_id:
+                    rows.sort(key=lambda r: (0 if r.get("channel_id") == channel_id else 1))
+                seen: set[tuple[str, str]] = set()
+                for row in rows:
+                    for repl in row.get("replacements") or []:
+                        if not isinstance(repl, dict):
+                            continue
+                        wrong = str(repl.get("wrong") or "").strip()
+                        right = str(repl.get("right") or "").strip()
+                        if not wrong or not right or wrong == right:
+                            continue
+                        key = (wrong.lower(), right.lower())
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                        few_shot_examples.append({"wrong": wrong, "right": right})
+                        if len(few_shot_examples) >= few_shot_limit:
+                            break
+                    if len(few_shot_examples) >= few_shot_limit:
+                        break
+
+            return {
+                "rules": list(rules_resp.data or []),
+                "few_shot_examples": few_shot_examples,
+            }
+
+        return self._run("get_subtitle_memory", _query)
 
     def insert_clip_record(self, payload: dict[str, Any]) -> dict[str, Any]:
         """Insert a raw clip dictionary into the clips table."""

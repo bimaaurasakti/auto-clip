@@ -8,6 +8,10 @@ import type {
   QueuePauseState,
   QueueStatus,
   QueueSummary,
+  SubtitleCorrectionItem,
+  SubtitleCorrectionScope,
+  SubtitleEditLogItem,
+  SubtitleLearningStats,
   VideoQueueItem,
 } from "@/lib/types";
 
@@ -72,6 +76,32 @@ export interface WebRepository {
   ): Promise<ClipItem[]>;
   getClip(id: string): Promise<ClipItem | null>;
   updateClip(id: string, patch: ClipUpdatePatch): Promise<ClipItem>;
+  recordSubtitleEditLearning?(input: {
+    clipId: string;
+    channelId: string | null;
+    beforeText: string;
+    afterText: string;
+    replacements: Array<{ wrong: string; right: string }>;
+    autoApplyThreshold?: number;
+  }): Promise<void>;
+  listSubtitleCorrections?(filter?: {
+    scope?: SubtitleCorrectionScope;
+    channelId?: string | null;
+  }): Promise<SubtitleCorrectionItem[]>;
+  createSubtitleCorrection?(input: {
+    scope: SubtitleCorrectionScope;
+    channel_id: string | null;
+    wrong_text: string;
+    correct_text: string;
+    auto_apply_rule?: boolean;
+  }): Promise<SubtitleCorrectionItem>;
+  updateSubtitleCorrection?(
+    id: string,
+    patch: Partial<Pick<SubtitleCorrectionItem, "correct_text" | "is_active" | "auto_apply_rule" | "scope" | "channel_id">>,
+  ): Promise<SubtitleCorrectionItem>;
+  deleteSubtitleCorrection?(id: string): Promise<void>;
+  listSubtitleEditLogs?(limit?: number): Promise<SubtitleEditLogItem[]>;
+  getSubtitleLearningStats?(): Promise<SubtitleLearningStats>;
 }
 
 export type QueueRepository = WebRepository;
@@ -582,6 +612,194 @@ export class SupabaseWebRepository implements WebRepository {
     }
 
     return normalizeClipRow(data[0] as Record<string, unknown>);
+  }
+
+  async recordSubtitleEditLearning(input: {
+    clipId: string;
+    channelId: string | null;
+    beforeText: string;
+    afterText: string;
+    replacements: Array<{ wrong: string; right: string }>;
+    autoApplyThreshold?: number;
+  }): Promise<void> {
+    if (input.replacements.length === 0) return;
+    const threshold = Math.max(1, input.autoApplyThreshold ?? 2);
+
+    const { error: logErr } = await this.client.from("subtitle_edit_logs").insert({
+      clip_id: input.clipId,
+      channel_id: input.channelId,
+      before_text: input.beforeText,
+      after_text: input.afterText,
+      replacements: input.replacements,
+    });
+    if (logErr) {
+      throw new Error(`Gagal menyimpan log edit subtitle: ${logErr.message}`);
+    }
+
+    const nowIso = new Date().toISOString();
+    for (const repl of input.replacements) {
+      const wrong = repl.wrong.trim();
+      const right = repl.right.trim();
+      if (!wrong || !right || wrong === right) continue;
+      const scope: SubtitleCorrectionScope = "GLOBAL";
+
+      const { data: existing } = await this.client
+        .from("subtitle_corrections")
+        .select("*")
+        .eq("scope", scope)
+        .is("channel_id", null)
+        .ilike("wrong_text", wrong)
+        .limit(1);
+
+      const row = existing?.[0] as SubtitleCorrectionItem | undefined;
+      if (row) {
+        const nextCount = Math.max(1, Number(row.occurrence_count || 0) + 1);
+        const shouldAutoApply = row.auto_apply_rule || nextCount >= threshold;
+        await this.client
+          .from("subtitle_corrections")
+          .update({
+            correct_text: right,
+            occurrence_count: nextCount,
+            auto_apply_rule: shouldAutoApply,
+            last_seen_at: nowIso,
+          })
+          .eq("id", row.id);
+      } else {
+        await this.client.from("subtitle_corrections").insert({
+          scope,
+          channel_id: null,
+          wrong_text: wrong.toLowerCase(),
+          correct_text: right,
+          occurrence_count: 1,
+          is_active: true,
+          auto_apply_rule: threshold <= 1,
+          source: "LEARNED",
+          last_seen_at: nowIso,
+        });
+      }
+    }
+  }
+
+  async listSubtitleCorrections(filter?: {
+    scope?: SubtitleCorrectionScope;
+    channelId?: string | null;
+  }): Promise<SubtitleCorrectionItem[]> {
+    let query = this.client
+      .from("subtitle_corrections")
+      .select("*")
+      .order("occurrence_count", { ascending: false })
+      .order("last_seen_at", { ascending: false });
+    if (filter?.scope) {
+      query = query.eq("scope", filter.scope);
+    }
+    if (filter?.channelId) {
+      query = query.eq("channel_id", filter.channelId);
+    }
+    const { data, error } = await query;
+    if (error) {
+      throw new Error(`Gagal memuat kamus pembelajaran subtitle: ${error.message}`);
+    }
+    return (data ?? []) as SubtitleCorrectionItem[];
+  }
+
+  async createSubtitleCorrection(input: {
+    scope: SubtitleCorrectionScope;
+    channel_id: string | null;
+    wrong_text: string;
+    correct_text: string;
+    auto_apply_rule?: boolean;
+  }): Promise<SubtitleCorrectionItem> {
+    const normalizedChannelId = input.scope === "CHANNEL" ? input.channel_id : null;
+    const { data, error } = await this.client
+      .from("subtitle_corrections")
+      .insert({
+        scope: input.scope,
+        channel_id: normalizedChannelId,
+        wrong_text: input.wrong_text.trim().toLowerCase(),
+        correct_text: input.correct_text.trim(),
+        occurrence_count: 1,
+        is_active: true,
+        auto_apply_rule: Boolean(input.auto_apply_rule ?? true),
+        source: "MANUAL",
+        last_seen_at: new Date().toISOString(),
+      })
+      .select("*")
+      .limit(1);
+    if (error) {
+      throw new Error(`Gagal menambah aturan subtitle: ${error.message}`);
+    }
+    if (!data || data.length === 0) {
+      throw new Error("Aturan subtitle gagal disimpan.");
+    }
+    return data[0] as SubtitleCorrectionItem;
+  }
+
+  async updateSubtitleCorrection(
+    id: string,
+    patch: Partial<Pick<SubtitleCorrectionItem, "correct_text" | "is_active" | "auto_apply_rule" | "scope" | "channel_id">>,
+  ): Promise<SubtitleCorrectionItem> {
+    const cleanPatch: Record<string, unknown> = { ...patch };
+    if (cleanPatch.scope === "GLOBAL") {
+      cleanPatch.channel_id = null;
+    }
+    const { data, error } = await this.client
+      .from("subtitle_corrections")
+      .update(cleanPatch)
+      .eq("id", id)
+      .select("*")
+      .limit(1);
+    if (error) {
+      throw new Error(`Gagal memperbarui aturan subtitle: ${error.message}`);
+    }
+    if (!data || data.length === 0) {
+      throw new NotFoundError("Aturan subtitle tidak ditemukan.");
+    }
+    return data[0] as SubtitleCorrectionItem;
+  }
+
+  async deleteSubtitleCorrection(id: string): Promise<void> {
+    const { error } = await this.client
+      .from("subtitle_corrections")
+      .delete()
+      .eq("id", id);
+    if (error) {
+      throw new Error(`Gagal menghapus aturan subtitle: ${error.message}`);
+    }
+  }
+
+  async listSubtitleEditLogs(limit = 20): Promise<SubtitleEditLogItem[]> {
+    const { data, error } = await this.client
+      .from("subtitle_edit_logs")
+      .select("*")
+      .order("created_at", { ascending: false })
+      .limit(Math.max(1, Math.min(100, limit)));
+    if (error) {
+      throw new Error(`Gagal memuat riwayat edit subtitle: ${error.message}`);
+    }
+    return (data ?? []) as SubtitleEditLogItem[];
+  }
+
+  async getSubtitleLearningStats(): Promise<SubtitleLearningStats> {
+    const [rulesRes, logsRes, clipsRes] = await Promise.all([
+      this.client.from("subtitle_corrections").select("is_active, auto_apply_rule"),
+      this.client.from("subtitle_edit_logs").select("id", { count: "exact", head: true }),
+      this.client.from("clips").select("subtitle_edit_count"),
+    ]);
+
+    const rules = (rulesRes.data ?? []) as Array<{ is_active?: boolean; auto_apply_rule?: boolean }>;
+    const activeRules = rules.filter((r) => Boolean(r.is_active)).length;
+    const autoApplyRules = rules.filter((r) => Boolean(r.is_active && r.auto_apply_rule)).length;
+    const clips = (clipsRes.data ?? []) as Array<{ subtitle_edit_count?: number }>;
+    const totalEdits = clips.reduce((acc, c) => acc + Number(c.subtitle_edit_count ?? 0), 0);
+    const avgEditsPerClip = clips.length > 0 ? Number((totalEdits / clips.length).toFixed(2)) : 0;
+
+    return {
+      totalRules: rules.length,
+      activeRules,
+      autoApplyRules,
+      totalEditLogs: logsRes.count ?? 0,
+      avgEditsPerClip,
+    };
   }
 }
 

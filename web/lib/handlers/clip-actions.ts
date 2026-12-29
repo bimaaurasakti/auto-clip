@@ -7,6 +7,7 @@ import {
   triggerRerenderClipWorkflow,
 } from "@/lib/github";
 import { deleteR2Object } from "@/lib/r2";
+import { computeSubtitleEditDiff } from "@/lib/subtitle-learning";
 import {
   createSupabaseWebRepository,
   NotFoundError,
@@ -814,9 +815,38 @@ export function createClipActionHandlers(deps?: ClipActionHandlersDeps) {
         );
       }
 
+      const editDiff = computeSubtitleEditDiff(
+        clip.subtitle_segments ?? [],
+        parsedBody.segments,
+      );
+      const nextEditCount =
+        Number(clip.subtitle_edit_count ?? 0) +
+        (editDiff.replacements.length > 0 ? editDiff.replacements.length : 0);
+
       const updatedClip = await repo.updateClip(clipId, {
         subtitle_segments: parsedBody.segments,
+        ...(editDiff.replacements.length > 0
+          ? { subtitle_edit_count: nextEditCount }
+          : {}),
       });
+
+      if (
+        editDiff.replacements.length > 0 &&
+        typeof repo.recordSubtitleEditLearning === "function"
+      ) {
+        try {
+          await repo.recordSubtitleEditLearning({
+            clipId,
+            channelId: clip.video_queue?.channel_id ?? null,
+            beforeText: editDiff.beforeText,
+            afterText: editDiff.afterText,
+            replacements: editDiff.replacements,
+            autoApplyThreshold: 2,
+          });
+        } catch {
+          // Best-effort: learning capture must never block subtitle rerendering
+        }
+      }
 
       const triggerFn =
         deps?.triggerRerenderWorkflow ?? triggerRerenderClipWorkflow;

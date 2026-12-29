@@ -62,6 +62,8 @@ export interface ClipUpdatePatch {
   validation_status?: ClipValidationStatus;
   validated_at?: string | null;
   subtitle_segments?: SubtitleSegment[];
+  raw_subtitle_segments?: SubtitleSegment[];
+  subtitle_edit_count?: number;
 }
 
 export interface VideoQueueItem {
@@ -81,6 +83,8 @@ export interface ClipSourceInfo {
   title: string | null;
   youtube_url: string;
   youtube_video_id: string;
+  channel_id?: string | null;
+  channel_name?: string | null;
 }
 
 export interface ClipItem {
@@ -95,6 +99,8 @@ export interface ClipItem {
   thumbnail_r2_object_key?: string | null;
   cover_timestamp_ms?: number | null;
   subtitle_segments?: SubtitleSegment[];
+  raw_subtitle_segments?: SubtitleSegment[];
+  subtitle_edit_count?: number;
   hook_text: string | null;
   yt_title: string | null;
   yt_description: string | null;
@@ -123,4 +129,39 @@ export interface QueueSummary {
 export interface QueuePauseState {
   isPaused: boolean;
   updatedAt: string | null;
+}
+
+export type SubtitleCorrectionScope = "GLOBAL" | "CHANNEL";
+export type SubtitleCorrectionSource = "LEARNED" | "MANUAL";
+
+export interface SubtitleCorrectionItem {
+  id: string;
+  scope: SubtitleCorrectionScope;
+  channel_id: string | null;
+  wrong_text: string;
+  correct_text: string;
+  occurrence_count: number;
+  is_active: boolean;
+  auto_apply_rule: boolean;
+  source: SubtitleCorrectionSource;
+  last_seen_at: string;
+  created_at: string;
+}
+
+export interface SubtitleEditLogItem {
+  id: string;
+  clip_id: string;
+  channel_id: string | null;
+  before_text: string;
+  after_text: string;
+  replacements: Array<{ wrong: string; right: string }>;
+  created_at: string;
+}
+
+export interface SubtitleLearningStats {
+  totalRules: number;
+  activeRules: number;
+  autoApplyRules: number;
+  totalEditLogs: number;
+  avgEditsPerClip: number;
 }

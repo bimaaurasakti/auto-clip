@@ -223,6 +223,8 @@ def fetch_video_context(
         duration_seconds=float(info.get("duration") or 1.0),
         chapters=chapters,
         transcript_text=transcript_text,
+        channel_id=(str(info["channel_id"]).strip() if info.get("channel_id") else None),
+        channel_name=(str(info.get("channel") or info.get("uploader") or "").strip() or None),
     )
 
 

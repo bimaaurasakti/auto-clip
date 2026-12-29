@@ -342,17 +342,27 @@ def transcribe_segments(
     device: str = "cpu",
     compute_type: str = "int8",
     language: str | None = None,
+    initial_prompt: str | None = None,
+    hotwords: str | None = None,
     model_factory: Callable[..., Any] | None = None,
 ) -> list[SubtitleSegment]:
     """Transcribe media with faster-whisper word timestamps and return SubtitleSegments."""
     factory = model_factory or _default_whisper_model_factory
     model = factory(model_size=model_size, device=device, compute_type=compute_type)
 
+    transcribe_kwargs: dict[str, Any] = {
+        "word_timestamps": True,
+        "language": language,
+        "vad_filter": True,
+    }
+    if initial_prompt and initial_prompt.strip():
+        transcribe_kwargs["initial_prompt"] = initial_prompt.strip()
+    if hotwords and hotwords.strip():
+        transcribe_kwargs["hotwords"] = hotwords.strip()
+
     raw_segments, _info = model.transcribe(
         str(media_path),
-        word_timestamps=True,
-        language=language,
-        vad_filter=True,
+        **transcribe_kwargs,
     )
 
     parsed_segments: list[SubtitleSegment] = []
@@ -412,6 +422,9 @@ def generate_clip_subtitles_with_segments(
     model_size: str = "small",
     device: str = "cpu",
     compute_type: str = "int8",
+    language: str | None = None,
+    initial_prompt: str | None = None,
+    hotwords: str | None = None,
     style: str = "viral",
     model_factory: Callable[..., Any] | None = None,
 ) -> tuple[Path | None, list[dict[str, Any]]]:
@@ -432,6 +445,9 @@ def generate_clip_subtitles_with_segments(
             model_size=model_size,
             device=device,
             compute_type=compute_type,
+            language=language,
+            initial_prompt=initial_prompt,
+            hotwords=hotwords,
             model_factory=model_factory,
         )
         if not segments:

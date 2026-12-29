@@ -9,12 +9,14 @@ import {
   ListNumbers,
   PlayCircle,
   SignOut,
+  Subtitles,
 } from "@phosphor-icons/react";
 
 const NAV_ITEMS = [
   { href: "/", label: "Antrean", icon: ListNumbers },
   { href: "/review", label: "Review Klip", icon: PlayCircle },
   { href: "/gallery", label: "Galeri", icon: FilmStrip },
+  { href: "/settings/subtitles", label: "Subtitle AI", icon: Subtitles },
   { href: "/settings/tiktok", label: "TikTok", icon: LinkSimple },
 ] as const;
 

@@ -30,7 +30,19 @@ from worker.media.downloader import (
     fetch_video_context,
 )
 from worker.media.face_tracker import analyze_clip_framing_best_effort
-from worker.media.subtitle import generate_clip_subtitles_with_segments
+from worker.media.subtitle import (
+    dicts_to_segments,
+    generate_clip_subtitles_with_segments,
+    segments_to_dicts,
+    write_ass_from_segments,
+)
+from worker.media.subtitle_learning import (
+    SubtitleMemory,
+    apply_deterministic_rules,
+    build_whisper_conditioning,
+    memory_from_dicts,
+    post_correct_with_gemini,
+)
 from worker.utils.r2_storage import (
     R2Storage,
     build_clip_object_key,
@@ -57,6 +69,7 @@ def _run_pipeline_and_render(
     face_track_fn=analyze_clip_framing_best_effort,
     few_shot_examples: list[dict[str, Any]] | None = None,
     negative_examples: list[dict[str, Any]] | None = None,
+    subtitle_memory_loader: Any = None,
 ) -> tuple[VideoInputContext, list[tuple[CuratedClip, Path, Path | None, list[dict[str, Any]]]], list[str], str | None]:
     """Run metadata fetch, 3-stage Gemini AI pipeline, and per-clip FFmpeg rendering."""
     settings.work_dir.mkdir(parents=True, exist_ok=True)
@@ -134,6 +147,20 @@ def _run_pipeline_and_render(
     rendered_items: list[tuple[CuratedClip, Path, Path | None, list[dict[str, Any]]]] = []
     errors: list[str] = []
 
+    subtitle_memory: SubtitleMemory | None = None
+    hotwords: str | None = None
+    initial_prompt: str | None = None
+    if getattr(settings, "enable_subtitle_learning", True) and subtitle_memory_loader is not None:
+        try:
+            raw_mem = subtitle_memory_loader(getattr(ctx, "channel_id", None))
+            subtitle_memory = raw_mem if isinstance(raw_mem, SubtitleMemory) else memory_from_dicts(raw_mem)
+            hotwords, initial_prompt = build_whisper_conditioning(subtitle_memory)
+        except Exception:  # noqa: BLE001
+            subtitle_memory = None
+            hotwords, initial_prompt = None, None
+
+    clip_language = getattr(s1.data, "language", None) or None
+
     for clip in eligible_clips:
         seg_work_dir = settings.work_dir / f"{ctx.youtube_video_id}_clip_{clip.rank}"
         try:
@@ -146,18 +173,48 @@ def _run_pipeline_and_render(
             )
             out_path = video_out_dir / f"clip_{clip.rank}.mp4"
             clean_out_path = video_out_dir / f"clip_{clip.rank}_clean.mp4"
-            ass_path, subtitle_segments = generate_clip_subtitles_with_segments(
+            sub_kwargs: dict[str, Any] = {
+                "clip_start_sec": clip.start_time,
+                "clip_end_sec": clip.end_time,
+                "source_offset_sec": offset_start,
+                "enabled": getattr(settings, "enable_subtitles", True),
+                "model_size": getattr(settings, "whisper_model_size", "small"),
+                "device": getattr(settings, "whisper_device", "cpu"),
+                "compute_type": getattr(settings, "whisper_compute_type", "int8"),
+                "style": getattr(settings, "subtitle_style", "viral"),
+            }
+            if clip_language:
+                sub_kwargs["language"] = clip_language
+            if initial_prompt:
+                sub_kwargs["initial_prompt"] = initial_prompt
+            if hotwords:
+                sub_kwargs["hotwords"] = hotwords
+            ass_path, raw_subtitle_segments = generate_clip_subtitles_with_segments(
                 src_path,
                 seg_work_dir,
-                clip_start_sec=clip.start_time,
-                clip_end_sec=clip.end_time,
-                source_offset_sec=offset_start,
-                enabled=getattr(settings, "enable_subtitles", True),
-                model_size=getattr(settings, "whisper_model_size", "small"),
-                device=getattr(settings, "whisper_device", "cpu"),
-                compute_type=getattr(settings, "whisper_compute_type", "int8"),
-                style=getattr(settings, "subtitle_style", "viral"),
+                **sub_kwargs,
             )
+            subtitle_segments = raw_subtitle_segments
+            if subtitle_segments and subtitle_memory is not None and getattr(settings, "enable_subtitle_learning", True):
+                parsed = dicts_to_segments(subtitle_segments)
+                corrected = apply_deterministic_rules(parsed, subtitle_memory.rules)
+                if getattr(settings, "enable_subtitle_llm_postcorrect", True):
+                    corrected = post_correct_with_gemini(
+                        genai_client,
+                        corrected,
+                        memory=subtitle_memory,
+                        language=clip_language,
+                        model_name=settings.model_stage1,
+                    )
+                if corrected != parsed:
+                    subtitle_segments = segments_to_dicts(corrected)
+                    updated_ass = write_ass_from_segments(
+                        corrected,
+                        seg_work_dir / "subtitles.ass",
+                        style=getattr(settings, "subtitle_style", "viral"),
+                    )
+                    if updated_ass is not None:
+                        ass_path = updated_ass
             framing_plan = face_track_fn(
                 src_path,
                 clip_start_sec=clip.start_time,
@@ -349,6 +406,14 @@ def run_cloud_clipper(
             face_track_fn=face_track_fn,
             few_shot_examples=few_shot_examples,
             negative_examples=negative_examples,
+            subtitle_memory_loader=(
+                (lambda ch_id: sb_repo.get_subtitle_memory(
+                    ch_id,
+                    few_shot_limit=getattr(settings, "subtitle_few_shot_limit", 10),
+                ))
+                if hasattr(sb_repo, "get_subtitle_memory")
+                else None
+            ),
         )
         video_out_dir = settings.output_dir / ctx.youtube_video_id
 

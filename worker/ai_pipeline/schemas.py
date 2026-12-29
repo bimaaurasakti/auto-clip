@@ -20,6 +20,8 @@ class VideoInputContext(BaseModel):
     duration_seconds: float = Field(gt=0.0)
     chapters: list[ChapterItem] = Field(default_factory=list)
     transcript_text: str | None = None
+    channel_id: str | None = None
+    channel_name: str | None = None
 
 
 class Stage1Classification(BaseModel):
