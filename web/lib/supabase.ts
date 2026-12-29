@@ -66,6 +66,7 @@ export interface WebRepository {
   deleteQueueItem(id: string): Promise<void>;
   getQueuePauseState(): Promise<QueuePauseState>;
   setQueuePaused(paused: boolean): Promise<QueuePauseState>;
+  hasProcessedQueueSince(isoTimestamp: string): Promise<boolean>;
   listClips(
     status?: ClipValidationStatus | readonly ClipValidationStatus[],
   ): Promise<ClipItem[]>;
@@ -279,32 +280,12 @@ export class SupabaseWebRepository implements WebRepository {
           ? await input.fetchTitle(input.youtubeUrl)
           : null;
 
-    const { data: maxRows, error: maxError } = await this.client
-      .from("video_queue")
-      .select("queue_order")
-      .order("queue_order", { ascending: false })
-      .limit(1);
-
-    if (maxError) {
-      throw new Error(`Gagal membaca urutan antrean: ${maxError.message}`);
-    }
-
-    const maxOrder =
-      maxRows &&
-      maxRows.length > 0 &&
-      typeof (maxRows[0] as { queue_order?: unknown }).queue_order === "number"
-        ? (maxRows[0] as { queue_order: number }).queue_order
-        : 0;
-
-    const nextOrder = maxOrder + 1;
-
     const { data: insertedRows, error: insertError } = await this.client
       .from("video_queue")
       .insert({
         youtube_url: input.youtubeUrl,
         youtube_video_id: input.youtubeVideoId,
         title: resolvedTitle,
-        queue_order: nextOrder,
         status: "QUEUED",
       })
       .select("*");
@@ -491,6 +472,22 @@ export class SupabaseWebRepository implements WebRepository {
       isPaused: Boolean(value?.paused),
       updatedAt: typeof row.updated_at === "string" ? row.updated_at : null,
     };
+  }
+
+  async hasProcessedQueueSince(isoTimestamp: string): Promise<boolean> {
+    const { data, error } = await this.client
+      .from("video_queue")
+      .select("id")
+      .gte("processed_at", isoTimestamp)
+      .limit(1);
+
+    if (error) {
+      throw new Error(
+        `Gagal memeriksa riwayat proses antrean hari ini: ${error.message}`,
+      );
+    }
+
+    return Boolean(data && data.length > 0);
   }
 
   async setQueuePaused(paused: boolean): Promise<QueuePauseState> {

@@ -19,8 +19,7 @@ class InMemoryTableQuery:
         self._op: str = "select"
         self._payload: Any = None
         self._filters: list[tuple[str, str, Any]] = []
-        self._order_col: str | None = None
-        self._order_desc: bool = False
+        self._orders: list[tuple[str, bool]] = []
         self._limit: int | None = None
         self._range: tuple[int, int] | None = None
 
@@ -59,8 +58,7 @@ class InMemoryTableQuery:
         return self
 
     def order(self, col: str, *, desc: bool = False) -> InMemoryTableQuery:
-        self._order_col = col
-        self._order_desc = desc
+        self._orders.append((col, desc))
         return self
 
     def limit(self, count: int) -> InMemoryTableQuery:
@@ -108,8 +106,8 @@ class InMemoryTableQuery:
             return SimpleNamespace(data=updated)
 
         # select
-        if self._order_col:
-            matched.sort(key=lambda r: r.get(self._order_col), reverse=self._order_desc)
+        for col, desc in reversed(self._orders):
+            matched.sort(key=lambda r, c=col: (r.get(c) is None, r.get(c) if r.get(c) is not None else 0), reverse=desc)
         if self._range is not None:
             start, end = self._range
             matched = matched[start : end + 1]
@@ -562,3 +560,32 @@ def test_enqueue_videos_batch_chunks_and_preserves_order() -> None:
     stored_ids = [row["youtube_video_id"] for row in fake.tables["video_queue"]]
     assert stored_ids == ["old000", "old001", "old002", "old003", "old004"]
     assert all(row["status"] == "QUEUED" for row in fake.tables["video_queue"])
+
+
+def test_pick_next_queue_item_breaks_queue_order_ties_by_created_at() -> None:
+    fake = FakeSupabaseClient()
+    fake.tables["video_queue"] = [
+        {
+            "id": "q-newer",
+            "youtube_url": "https://youtu.be/newer",
+            "youtube_video_id": "newer",
+            "queue_order": 1,
+            "status": "QUEUED",
+            "retry_count": 0,
+            "created_at": "2026-12-28T15:21:01+00:00",
+        },
+        {
+            "id": "q-older",
+            "youtube_url": "https://youtu.be/older",
+            "youtube_video_id": "older",
+            "queue_order": 1,
+            "status": "QUEUED",
+            "retry_count": 0,
+            "created_at": "2026-12-28T08:13:41+00:00",
+        },
+    ]
+    repo = SupabaseRepository(fake)
+
+    picked = repo.pick_next_queue_item()
+    assert picked is not None
+    assert picked["id"] == "q-older"

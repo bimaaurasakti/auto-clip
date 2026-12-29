@@ -1,27 +1,14 @@
 import { NextRequest } from "next/server";
 import { describe, expect, it } from "vitest";
-import type { WebEnv } from "@/lib/env";
+import { getWebEnv, type WebEnv } from "@/lib/env";
 import { createQueueStatusHandlers } from "@/lib/handlers/queue-status";
 import type { QueuePauseState, WebRepository } from "@/lib/supabase";
 
 const CONFIGURED_ENV: WebEnv = {
+  ...getWebEnv({ NODE_ENV: "test" }),
   supabaseUrl: "https://demo.supabase.co",
   supabaseServiceRoleKey: "srv-key",
-  r2AccountId: null,
-  r2AccessKeyId: null,
-  r2SecretAccessKey: null,
-  r2BucketName: null,
-  r2PublicUrl: null,
-  githubPat: null,
-  githubOwner: null,
-  githubRepo: null,
-  githubWorkflowRef: "main",
-  adminPassword: null,
-  sessionSecret: null,
   hasSupabase: true,
-  hasR2: false,
-  hasGithub: false,
-  hasAuth: false,
 };
 
 function makeFakeRepo(initialPaused = false) {

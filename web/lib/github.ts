@@ -82,6 +82,7 @@ async function dispatchGithubWorkflow(
 
 export interface TriggerDailyClipperOptions {
   youtubeUrl?: string;
+  source?: "manual" | "cron";
   env?: WebEnv;
   fetchImpl?: typeof fetch;
 }
@@ -101,9 +102,13 @@ export async function triggerDailyClipperWorkflow(
     canonicalUrl = normalizeYoutubeUrl(options.youtubeUrl).canonicalUrl;
   }
 
-  const inputs: Record<string, string> = canonicalUrl
-    ? { youtube_url: canonicalUrl }
-    : {};
+  const inputs: Record<string, string> = {};
+  if (canonicalUrl) {
+    inputs.youtube_url = canonicalUrl;
+  }
+  if (options?.source) {
+    inputs.source = options.source;
+  }
 
   const ref = await dispatchGithubWorkflow("daily_clipper.yml", inputs, options);
 

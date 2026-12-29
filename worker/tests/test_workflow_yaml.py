@@ -22,11 +22,16 @@ def test_daily_clipper_workflow_constraints() -> None:
     data = yaml.safe_load(wf_path.read_text(encoding="utf-8"))
 
     triggers = data.get("on") if "on" in data else data.get(True)
-    assert triggers["schedule"] == [{"cron": "0 0 * * *"}]
+    assert triggers["schedule"] == [{"cron": "23 0 * * *"}]
 
     yt_input = triggers["workflow_dispatch"]["inputs"]["youtube_url"]
     assert yt_input["required"] is False
     assert yt_input["type"] == "string"
+
+    source_input = triggers["workflow_dispatch"]["inputs"]["source"]
+    assert source_input["required"] is False
+    assert source_input["default"] == "manual"
+    assert set(source_input["options"]) == {"manual", "cron"}
 
     steps = data["jobs"]["clip"]["steps"]
     steps_str = str(steps)
@@ -191,6 +196,8 @@ def test_daily_clipper_workflow_has_early_pause_check_and_force_override() -> No
     check_steps_str = str(check_job["steps"])
     assert "app_settings" in check_steps_str
     assert "queue_paused" in check_steps_str
+    assert "processed_at=gte." in check_steps_str
+    assert "INPUT_SOURCE" in check_steps_str
 
     clip_job = data["jobs"]["clip"]
     assert clip_job["needs"] == "check-queue-status"
@@ -198,5 +205,7 @@ def test_daily_clipper_workflow_has_early_pause_check_and_force_override() -> No
 
     worker_step = next(s for s in clip_job["steps"] if s.get("name") == "Run AutoClip Worker")
     assert "--force" in str(worker_step.get("run", ""))
+    assert 'INPUT_SOURCE" != "cron"' in str(worker_step.get("run", ""))
     assert "EVENT_NAME" in worker_step["env"]
+    assert "INPUT_SOURCE" in worker_step["env"]
     assert "MIN_VIRALITY_SCORE" in worker_step["env"]

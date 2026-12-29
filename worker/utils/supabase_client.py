@@ -69,6 +69,7 @@ class SupabaseRepository:
                 .select("*")
                 .in_("status", ["QUEUED", "RETRY_TOMORROW"])
                 .order("queue_order", desc=False)
+                .order("created_at", desc=False)
                 .execute()
             )
             for row in resp.data or []:

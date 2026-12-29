@@ -12,6 +12,7 @@ function isPublicPath(pathname: string): boolean {
     pathname === "/privacy" ||
     pathname === "/tiktok/callback" ||
     pathname === "/api/auth/login" ||
+    pathname === "/api/cron/daily-clip" ||
     pathname === "/favicon.ico" ||
     pathname === "/app-icon.jpg" ||
     pathname === "/icon.jpg" ||

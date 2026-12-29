@@ -5,13 +5,21 @@ permissions:
 
 on:
   schedule:
-    - cron: "0 0 * * *"
+    - cron: "23 0 * * *"
   workflow_dispatch:
     inputs:
       youtube_url:
         description: "Optional YouTube URL override for manual test"
         required: false
         type: string
+      source:
+        description: "Trigger source: manual (default) or cron"
+        required: false
+        default: "manual"
+        type: choice
+        options:
+          - manual
+          - cron
 
 jobs:
   check-queue-status:
@@ -24,11 +32,12 @@ jobs:
         id: check
         env:
           EVENT_NAME: ${{ github.event_name }}
+          INPUT_SOURCE: ${{ github.event.inputs.source }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
         run: |
-          if [ "$EVENT_NAME" != "schedule" ]; then
-            echo "Manual trigger ($EVENT_NAME); bypassing pause check."
+          if [ "$EVENT_NAME" != "schedule" ] && [ "$INPUT_SOURCE" != "cron" ]; then
+            echo "Manual trigger ($EVENT_NAME, source=${INPUT_SOURCE:-manual}); bypassing pause and daily guards."
             echo "should_run=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -50,8 +59,19 @@ jobs:
           if [ "$PAUSED" = "true" ]; then
             echo "Auto-clipping queue is PAUSED. Skipping clip job to save CI minutes."
             echo "should_run=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          START_WIB_UTC=$(python3 -c 'from datetime import datetime, timedelta, timezone; wib=timezone(timedelta(hours=7)); now_wib=datetime.now(wib); start_wib=now_wib.replace(hour=0,minute=0,second=0,microsecond=0); print(start_wib.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"))')
+          PROCESSED_RESP=$(curl -fsS \
+            -H "apikey: ${SUPABASE_SERVICE_ROLE_KEY}" \
+            -H "Authorization: Bearer ${SUPABASE_SERVICE_ROLE_KEY}" \
+            "${SUPABASE_URL%/}/rest/v1/video_queue?select=id&processed_at=gte.${START_WIB_UTC}&limit=1" || true)
+          ALREADY_RAN=$(printf '%s' "$PROCESSED_RESP" | python3 -c 'import json,sys; rows=json.load(sys.stdin); print("true" if isinstance(rows,list) and len(rows)>0 else "false")' 2>/dev/null || echo "false")
+          if [ "$ALREADY_RAN" = "true" ]; then
+            echo "A video was already processed today (WIB, since ${START_WIB_UTC}). Skipping duplicate scheduled run."
+            echo "should_run=false" >> "$GITHUB_OUTPUT"
           else
-            echo "Auto-clipping queue is active."
+            echo "Auto-clipping queue is active and has not run yet today (WIB)."
             echo "should_run=true" >> "$GITHUB_OUTPUT"
           fi
 
@@ -146,6 +166,7 @@ jobs:
           YT_DLP_PROXY: ${{ secrets.YT_DLP_PROXY || env.WARP_PROXY }}
           YT_DLP_POT_BASE_URL: http://127.0.0.1:4416
           INPUT_YOUTUBE_URL: ${{ github.event.inputs.youtube_url }}
+          INPUT_SOURCE: ${{ github.event.inputs.source }}
           EVENT_NAME: ${{ github.event_name }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SERVICE_ROLE_KEY: ${{ secrets.SUPABASE_SERVICE_ROLE_KEY }}
@@ -174,7 +195,7 @@ jobs:
               python -m worker.main_clipper --url "$INPUT_YOUTUBE_URL"
             fi
           else
-            if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            if [ "$EVENT_NAME" = "workflow_dispatch" ] && [ "$INPUT_SOURCE" != "cron" ]; then
               python -m worker.main_clipper --force
             else
               python -m worker.main_clipper

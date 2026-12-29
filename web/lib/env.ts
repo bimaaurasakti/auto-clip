@@ -3,6 +3,7 @@ export interface WebEnv {
   isProduction: boolean;
   adminPassword: string | null;
   sessionSecret: string | null;
+  cronSecret: string | null;
   supabaseUrl: string | null;
   supabaseAnonKey: string | null;
   supabaseServiceRoleKey: string | null;
@@ -49,6 +50,7 @@ export function getWebEnv(env: NodeJS.ProcessEnv = process.env): WebEnv {
 
   const adminPassword = clean(env.ADMIN_PASSWORD);
   const sessionSecret = clean(env.SESSION_SECRET);
+  const cronSecret = clean(env.CRON_SECRET);
 
   const supabaseUrl =
     cleanUrl(env.SUPABASE_URL) ?? cleanUrl(env.NEXT_PUBLIC_SUPABASE_URL);
@@ -86,6 +88,7 @@ export function getWebEnv(env: NodeJS.ProcessEnv = process.env): WebEnv {
     isProduction,
     adminPassword,
     sessionSecret,
+    cronSecret,
     supabaseUrl,
     supabaseAnonKey,
     supabaseServiceRoleKey,
