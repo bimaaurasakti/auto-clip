@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
@@ -37,6 +38,28 @@ def format_ass_timestamp(seconds: float) -> str:
     return f"{hours}:{minutes:02d}:{secs:02d}.{cs:02d}"
 
 
+def strip_subtitle_punctuation(text: str) -> str:
+    """Remove non-essential punctuation while preserving contractions, hyphens,
+    numeric separators, %/$ symbols, and characters used by ASS escaping."""
+    raw = text.strip()
+    if not raw:
+        return ""
+    cleaned: list[str] = []
+    n = len(raw)
+    for i, ch in enumerate(raw):
+        prev_ch = raw[i - 1] if i > 0 else ""
+        next_ch = raw[i + 1] if i + 1 < n else ""
+        if ch.isalnum() or ch.isspace() or ch in {"%", "$", "\\", "{", "}"}:
+            cleaned.append(ch)
+        elif ch in {"'", "’"} and prev_ch.isalnum() and next_ch.isalnum():
+            cleaned.append(ch)
+        elif ch == "-" and prev_ch.isalnum() and next_ch.isalnum():
+            cleaned.append(ch)
+        elif ch in {".", ",", ":"} and prev_ch.isdigit() and next_ch.isdigit():
+            cleaned.append(ch)
+    return re.sub(r"\s+", " ", "".join(cleaned)).strip()
+
+
 def escape_ass_text(text: str) -> str:
     """Escape characters with special meaning in ASS dialogue text."""
     return (
@@ -60,7 +83,7 @@ def _chunk_words(
     current_chars = 0
 
     for word in words:
-        clean = word.word.strip()
+        clean = strip_subtitle_punctuation(word.word)
         if not clean:
             continue
         projected_chars = current_chars + (1 if current else 0) + len(clean)
@@ -126,20 +149,19 @@ def build_karaoke_ass(
             line_start = chunk[0].start
             line_end = max(line_start + 0.1, chunk[-1].end)
             karaoke_tokens: list[str] = []
-            for idx, word in enumerate(chunk):
-                clean = escape_ass_text(word.word)
+            for word in chunk:
+                clean = escape_ass_text(strip_subtitle_punctuation(word.word))
                 if not clean:
                     continue
                 dur_cs = max(1, int(round(max(0.01, word.end - word.start) * 100)))
-                suffix = " " if idx < len(chunk) - 1 else ""
-                karaoke_tokens.append(f"{{\\kf{dur_cs}}}{clean}{suffix}")
+                karaoke_tokens.append(f"{{\\kf{dur_cs}}}{clean}")
 
             if not karaoke_tokens:
                 continue
 
             events.append(
                 f"Dialogue: 0,{format_ass_timestamp(line_start)},{format_ass_timestamp(line_end)},"
-                f"Karaoke,,0,0,0,,{''.join(karaoke_tokens)}"
+                f"Karaoke,,0,0,0,,{' '.join(karaoke_tokens)}"
             )
 
     return header + ("\n" + "\n".join(events) if events else "") + "\n"
@@ -188,21 +210,22 @@ def build_viral_single_word_ass(
         ]
     )
 
-    flat_words: list[WordTiming] = []
+    flat_words: list[tuple[WordTiming, str]] = []
     for segment in segments:
         for word in segment.words:
-            if word.word.strip():
-                flat_words.append(word)
+            cleaned = strip_subtitle_punctuation(word.word)
+            if cleaned:
+                flat_words.append((word, cleaned))
 
     events: list[str] = []
-    for idx, word in enumerate(flat_words):
-        clean = escape_ass_text(word.word).upper()
+    for idx, (word, cleaned) in enumerate(flat_words):
+        clean = escape_ass_text(cleaned).upper()
         if not clean:
             continue
         w_start = max(0.0, float(word.start))
         w_end = max(w_start + 0.04, float(word.end))
         if idx + 1 < len(flat_words):
-            next_start = max(0.0, float(flat_words[idx + 1].start))
+            next_start = max(0.0, float(flat_words[idx + 1][0].start))
             if next_start > w_start + 0.04 and w_end > next_start:
                 w_end = next_start
 

@@ -214,3 +214,71 @@ def test_segments_roundtrip_and_write_ass(tmp_path: Path) -> None:
     content = ass_out.read_text(encoding="utf-8")
     assert "Dialogue:" in content
     assert r"DUNIA\{TEST\}" in content
+
+
+def test_strip_subtitle_punctuation_smart_rules() -> None:
+    from worker.media.subtitle import strip_subtitle_punctuation
+
+    assert strip_subtitle_punctuation("Halo,") == "Halo"
+    assert strip_subtitle_punctuation("dunia!") == "dunia"
+    assert strip_subtitle_punctuation("apa?") == "apa"
+    assert strip_subtitle_punctuation('"serius..."') == "serius"
+    assert strip_subtitle_punctuation("(banget);") == "banget"
+    assert strip_subtitle_punctuation("—") == ""
+    assert strip_subtitle_punctuation("...") == ""
+    assert strip_subtitle_punctuation("don't") == "don't"
+    assert strip_subtitle_punctuation("jum'at,") == "jum'at"
+    assert strip_subtitle_punctuation("sehari-hari.") == "sehari-hari"
+    assert strip_subtitle_punctuation("3.5") == "3.5"
+    assert strip_subtitle_punctuation("1.000,") == "1.000"
+    assert strip_subtitle_punctuation("1,000.") == "1,000"
+    assert strip_subtitle_punctuation("10:30!") == "10:30"
+    assert strip_subtitle_punctuation("100%!") == "100%"
+    assert strip_subtitle_punctuation("$50.") == "$50"
+    assert strip_subtitle_punctuation("dunia{test}") == "dunia{test}"
+
+
+def test_build_viral_single_word_ass_strips_punctuation_and_skips_empty_tokens() -> None:
+    segments = [
+        SubtitleSegment(
+            start=0.0,
+            end=2.0,
+            words=[
+                WordTiming(word="Halo,", start=0.0, end=0.4),
+                WordTiming(word="...", start=0.4, end=0.6),
+                WordTiming(word="don't", start=0.6, end=1.0),
+                WordTiming(word="sehari-hari!", start=1.0, end=1.5),
+                WordTiming(word="—", start=1.5, end=1.7),
+                WordTiming(word="1.000%", start=1.7, end=2.0),
+            ],
+        )
+    ]
+
+    ass = build_viral_single_word_ass(segments)
+    dialogues = [line for line in ass.splitlines() if line.startswith("Dialogue:")]
+    assert len(dialogues) == 4
+    assert dialogues[0].endswith("}HALO")
+    assert dialogues[1].endswith("}DON'T")
+    assert dialogues[2].endswith("}SEHARI-HARI")
+    assert dialogues[3].endswith("}1.000%")
+
+
+def test_build_karaoke_ass_strips_punctuation_and_skips_empty_tokens() -> None:
+    segments = [
+        SubtitleSegment(
+            start=0.0,
+            end=2.0,
+            words=[
+                WordTiming(word='"Halo,', start=0.0, end=0.5),
+                WordTiming(word="...", start=0.5, end=0.7),
+                WordTiming(word="don't", start=0.7, end=1.2),
+                WordTiming(word="sehari-hari!", start=1.2, end=2.0),
+            ],
+        )
+    ]
+
+    ass = build_karaoke_ass(segments)
+    dialogues = [line for line in ass.splitlines() if line.startswith("Dialogue:")]
+    assert len(dialogues) == 1
+    text = dialogues[0].split(",", 9)[9]
+    assert text == r"{\kf50}Halo {\kf50}don't {\kf80}sehari-hari"
