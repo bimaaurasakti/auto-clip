@@ -73,6 +73,11 @@ def _is_cookies_invalid(stderr: str) -> bool:
     return "COOKIES ARE NO LONGER VALID" in upper or "ROTATED IN THE BROWSER" in upper
 
 
+def _is_http_403(stderr: str) -> bool:
+    upper = stderr.upper()
+    return "HTTP ERROR 403" in upper or "403: FORBIDDEN" in upper
+
+
 def _cookie_args(cookies_path: Path | None) -> list[str]:
     if cookies_path and cookies_path.exists():
         return ["--cookies", str(cookies_path)]
@@ -134,6 +139,13 @@ def _run_yt_dlp_with_cookie_fallback(
         )
         retry_extra = [*base_extra, "--extractor-args", "youtube:player_client=android_vr,web"]
         res = run_cmd(build_cmd([], retry_extra), capture_output=True, text=True, check=False)
+    elif res.returncode != 0 and _is_http_403(res.stderr or ""):
+        print(
+            "[downloader] Warning: yt-dlp received HTTP 403; retrying with player_client=android_vr,tv,web.",
+            file=sys.stderr,
+        )
+        retry_extra = [*base_extra, "--extractor-args", "youtube:player_client=android_vr,tv,web"]
+        res = run_cmd(build_cmd(cookie_args, retry_extra), capture_output=True, text=True, check=False)
 
     return res, cookies_used, cookies_invalid
 
@@ -279,6 +291,13 @@ def download_clip_segment(
                 cookies_used=cookies_used,
                 cookies_invalid=cookies_invalid,
             )
+        )
+    else:
+        detail = (res.stderr or "").strip()
+        print(
+            f"[downloader] Warning: segment download failed ({detail or f'exit {res.returncode}'}); "
+            "falling back to full video download.",
+            file=sys.stderr,
         )
 
     # Fallback: full video <=1080p

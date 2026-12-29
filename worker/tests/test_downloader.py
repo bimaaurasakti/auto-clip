@@ -246,3 +246,73 @@ def test_download_clip_segment_passes_pot_base_url_from_env(
     pot_idx = calls[0].index("--extractor-args")
     assert calls[0][pot_idx + 1] == "youtubepot-bgutilhttp:base_url=http://127.0.0.1:4416"
 
+
+def test_download_clip_segment_retries_with_alt_player_client_on_http_403(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if len(calls) == 1:
+            return SimpleNamespace(
+                returncode=1,
+                stdout="",
+                stderr="ERROR: unable to download video data: HTTP Error 403: Forbidden",
+            )
+        out_idx = cmd.index("-o") + 1
+        out_path = Path(cmd[out_idx].replace("%(ext)s", "mp4"))
+        out_path.write_bytes(b"fake-mp4")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    path, _, _ = download_clip_segment(
+        "https://www.youtube.com/watch?v=abc",
+        start_sec=10.0,
+        end_sec=20.0,
+        output_dir=tmp_path,
+        run_cmd=fake_run,
+    )
+
+    assert path.exists()
+    assert len(calls) == 2
+    assert "--download-sections" in calls[1]
+    assert "--extractor-args" in calls[1]
+    ea_idx = calls[1].index("--extractor-args")
+    assert calls[1][ea_idx + 1] == "youtube:player_client=android_vr,tv,web"
+    assert "[downloader] Warning:" in capsys.readouterr().err
+
+
+def test_download_clip_segment_logs_segment_stderr_before_full_fallback(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if "--download-sections" in cmd:
+            return SimpleNamespace(
+                returncode=1,
+                stdout="",
+                stderr="ERROR: section download timed out",
+            )
+        out_idx = cmd.index("-o") + 1
+        out_path = Path(cmd[out_idx].replace("%(ext)s", "mp4"))
+        out_path.write_bytes(b"fake-full-mp4")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    path, _, _ = download_clip_segment(
+        "https://www.youtube.com/watch?v=abc",
+        start_sec=10.0,
+        end_sec=20.0,
+        output_dir=tmp_path,
+        run_cmd=fake_run,
+    )
+
+    assert path.exists()
+    assert len(calls) == 2
+    err = capsys.readouterr().err
+    assert "[downloader] Warning:" in err
+    assert "section download timed out" in err
+
