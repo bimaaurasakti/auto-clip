@@ -389,6 +389,38 @@ def resolve_cover_timestamp_ms(
     return ts_ms
 
 
+def probe_media_duration_sec(
+    media_path: Path,
+    *,
+    run_cmd=subprocess.run,
+) -> float | None:
+    """Return media duration in seconds via ffprobe, or None if probing fails."""
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        str(media_path),
+    ]
+    try:
+        res = run_cmd(cmd, capture_output=True, text=True, check=False)
+    except OSError:
+        return None
+    if res.returncode != 0:
+        return None
+    raw = (res.stdout or "").strip()
+    if not raw:
+        return None
+    try:
+        duration = float(raw)
+    except ValueError:
+        return None
+    return duration if duration > 0 else None
+
+
 def extract_thumbnail_frame(
     video_path: Path,
     output_path: Path,

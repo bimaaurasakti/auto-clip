@@ -321,3 +321,157 @@ def test_run_rerender_clip_regenerates_thumbnail_and_cleans_old_thumb(tmp_path: 
     assert update_payload["thumbnail_r2_object_key"] == "clips/abc123def45/sub_clip-thu_123_thumb.jpg"
     assert update_payload["thumbnail_url"] == "https://pub-demo.r2.dev/clips/abc123def45/sub_clip-thu_123_thumb.jpg"
     storage.delete_object.assert_any_call("clips/abc123def45/clip_1_thumb.jpg")
+
+
+def test_run_rerender_clip_auto_mode_falls_back_to_full_when_clean_duration_mismatches(
+    tmp_path: Path,
+) -> None:
+    settings = _make_settings(tmp_path)
+    clip_id = "clip-auto-mismatch"
+    queue_id = "queue-auto-mismatch"
+
+    repo = MagicMock()
+    repo.get_clip.return_value = {
+        "id": clip_id,
+        "queue_id": queue_id,
+        "start_time": 10.0,
+        "end_time": 45.0,
+        "r2_object_key": "clips/abc123def45/clip_1.mp4",
+        "clean_r2_object_key": "clips/abc123def45/clip_1_clean.mp4",
+        "video_url": "https://pub-demo.r2.dev/clips/abc123def45/clip_1.mp4",
+        "subtitle_segments": [
+            {
+                "start": 0.2,
+                "end": 1.1,
+                "words": [{"word": "Gimana", "start": 0.2, "end": 1.1}],
+            }
+        ],
+        "hook_text": "Hook",
+        "validation_status": "PENDING_REVIEW",
+    }
+    repo.get_queue_item.return_value = {
+        "id": queue_id,
+        "youtube_url": "https://www.youtube.com/watch?v=abc123def45",
+        "youtube_video_id": "abc123def45",
+    }
+    repo.update_clip.return_value = {"id": clip_id}
+
+    storage = MagicMock()
+    storage.download_mp4.side_effect = lambda key, dest: (
+        dest.parent.mkdir(parents=True, exist_ok=True),
+        dest.write_bytes(b"stale-clean-mp4"),
+        dest,
+    )[-1]
+    storage.upload_mp4.return_value = SimpleNamespace(
+        object_key="clips/abc123def45/retrim_clip-aut.mp4",
+        public_url="https://pub-demo.r2.dev/clips/abc123def45/retrim_clip-aut.mp4",
+    )
+
+    download_mock = MagicMock(
+        side_effect=lambda url, s, e, wd, cookies_path=None: (
+            wd.mkdir(parents=True, exist_ok=True),
+            (wd / "seg.mp4").write_bytes(b"raw"),
+            (wd / "seg.mp4", 5.0, 50.0),
+        )[-1]
+    )
+    cut_mock = MagicMock(
+        side_effect=lambda src, out, **kw: (
+            out.parent.mkdir(parents=True, exist_ok=True),
+            out.write_bytes(b"new-rendered"),
+            out,
+        )[-1]
+    )
+    burn_mock = MagicMock()
+
+    result = run_rerender_clip(
+        clip_id,
+        mode="auto",
+        settings=settings,
+        repo=repo,
+        storage=storage,
+        download_fn=download_mock,
+        cut_fn=cut_mock,
+        burn_fn=burn_mock,
+        subtitle_fn=lambda *a, **kw: None,
+        face_track_fn=lambda *a, **kw: None,
+        probe_duration_fn=lambda _path: 30.0,
+    )
+
+    assert result["status"] == "RERENDERED"
+    assert result["mode"] == "full"
+    download_mock.assert_called_once()
+    cut_mock.assert_called_once()
+    burn_mock.assert_not_called()
+
+
+def test_run_rerender_clip_auto_mode_uses_fast_path_when_clean_duration_matches(
+    tmp_path: Path,
+) -> None:
+    settings = _make_settings(tmp_path)
+    clip_id = "clip-auto-match"
+    queue_id = "queue-auto-match"
+
+    repo = MagicMock()
+    repo.get_clip.return_value = {
+        "id": clip_id,
+        "queue_id": queue_id,
+        "start_time": 10.0,
+        "end_time": 45.0,
+        "r2_object_key": "clips/abc123def45/clip_1.mp4",
+        "clean_r2_object_key": "clips/abc123def45/clip_1_clean.mp4",
+        "video_url": "https://pub-demo.r2.dev/clips/abc123def45/clip_1.mp4",
+        "subtitle_segments": [
+            {
+                "start": 0.2,
+                "end": 1.1,
+                "words": [{"word": "Halo", "start": 0.2, "end": 1.1}],
+            }
+        ],
+        "hook_text": "Hook",
+        "validation_status": "PENDING_REVIEW",
+    }
+    repo.get_queue_item.return_value = {
+        "id": queue_id,
+        "youtube_url": "https://www.youtube.com/watch?v=abc123def45",
+        "youtube_video_id": "abc123def45",
+    }
+    repo.update_clip.return_value = {"id": clip_id}
+
+    storage = MagicMock()
+    storage.download_mp4.side_effect = lambda key, dest: (
+        dest.parent.mkdir(parents=True, exist_ok=True),
+        dest.write_bytes(b"matching-clean-mp4"),
+        dest,
+    )[-1]
+    storage.upload_mp4.return_value = SimpleNamespace(
+        object_key="clips/abc123def45/sub_clip-aut.mp4",
+        public_url="https://pub-demo.r2.dev/clips/abc123def45/sub_clip-aut.mp4",
+    )
+
+    download_mock = MagicMock()
+    cut_mock = MagicMock()
+    burn_mock = MagicMock(
+        side_effect=lambda clean_p, out_p, ass_p: (
+            out_p.parent.mkdir(parents=True, exist_ok=True),
+            out_p.write_bytes(b"burned"),
+            out_p,
+        )[-1]
+    )
+
+    result = run_rerender_clip(
+        clip_id,
+        mode="auto",
+        settings=settings,
+        repo=repo,
+        storage=storage,
+        download_fn=download_mock,
+        cut_fn=cut_mock,
+        burn_fn=burn_mock,
+        probe_duration_fn=lambda _path: 35.2,
+    )
+
+    assert result["status"] == "RERENDERED"
+    assert result["mode"] == "subtitle_only"
+    download_mock.assert_not_called()
+    cut_mock.assert_not_called()
+    burn_mock.assert_called_once()

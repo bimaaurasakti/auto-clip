@@ -712,6 +712,7 @@ export function createClipActionHandlers(deps?: ClipActionHandlersDeps) {
       try {
         const triggerResult = await triggerFn({
           clipId,
+          mode: "full",
           env: envCfg,
           fetchImpl: deps?.fetchImpl,
         });

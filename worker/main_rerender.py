@@ -14,6 +14,7 @@ from worker.media.cutter import (
     burn_subtitles_onto_clip,
     cut_and_crop_clip,
     extract_thumbnail_frame,
+    probe_media_duration_sec,
     resolve_cover_timestamp_ms,
 )
 from worker.media.downloader import download_clip_segment
@@ -57,6 +58,7 @@ def run_rerender_clip(
     subtitle_fn=transcribe_to_ass,
     face_track_fn=analyze_clip_framing_best_effort,
     thumb_fn=extract_thumbnail_frame,
+    probe_duration_fn=probe_media_duration_sec,
 ) -> dict[str, Any]:
     """Re-trim or re-burn subtitles on an existing clip without calling Gemini AI."""
     sb_repo = repo or SupabaseRepository.from_settings(settings)
@@ -102,22 +104,38 @@ def run_rerender_clip(
         )
 
         update_payload: dict[str, Any] = {}
+        effective_mode: str | None = None
 
         if use_fast_path:
             clean_local = seg_work_dir / "clean.mp4"
             r2_storage.download_mp4(old_clean_key, clean_local)
-            parsed_segments = dicts_to_segments(raw_segments)
-            ass_path = write_ass_from_segments(
-                parsed_segments,
-                seg_work_dir / "subtitles.ass",
-                style=subtitle_style,
-            )
-            if ass_path is not None:
-                burn_fn(clean_local, out_path, ass_path)
-            else:
-                shutil.copy2(clean_local, out_path)
-            effective_mode = "subtitle_only"
-        else:
+            can_use_fast_path = True
+            if normalized_mode == "auto":
+                expected_duration = max(0.0, end_time - start_time)
+                actual_duration = probe_duration_fn(clean_local)
+                if actual_duration is None or abs(actual_duration - expected_duration) > 0.5:
+                    print(
+                        "[rerender] Clean clip duration mismatch "
+                        f"(actual={actual_duration}, expected={expected_duration:.2f}s); "
+                        "falling back to full rerender.",
+                        file=sys.stderr,
+                    )
+                    can_use_fast_path = False
+
+            if can_use_fast_path:
+                parsed_segments = dicts_to_segments(raw_segments)
+                ass_path = write_ass_from_segments(
+                    parsed_segments,
+                    seg_work_dir / "subtitles.ass",
+                    style=subtitle_style,
+                )
+                if ass_path is not None:
+                    burn_fn(clean_local, out_path, ass_path)
+                else:
+                    shutil.copy2(clean_local, out_path)
+                effective_mode = "subtitle_only"
+
+        if effective_mode is None:
             effective_cookies_path = _resolve_cookies_path(settings.cookies_path, seg_work_dir)
             src_path, offset_start, _ = download_fn(
                 youtube_url,
