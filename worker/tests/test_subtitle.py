@@ -282,3 +282,70 @@ def test_build_karaoke_ass_strips_punctuation_and_skips_empty_tokens() -> None:
     assert len(dialogues) == 1
     text = dialogues[0].split(",", 9)[9]
     assert text == r"{\kf50}Halo {\kf50}don't {\kf80}sehari-hari"
+
+
+def test_transcribe_segments_loads_pcm16_wav_as_float32_array_bypassing_pyav(tmp_path: Path) -> None:
+    import struct
+    import wave
+
+    import numpy as np
+
+    from worker.media.subtitle import transcribe_segments
+
+    wav_path = tmp_path / "pcm16.wav"
+    samples = [0, 16384, -16384, 32767, -32768]
+    with wave.open(str(wav_path), "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(16000)
+        wf.writeframes(struct.pack("<" + "h" * len(samples), *samples))
+
+    seen_inputs: list[object] = []
+
+    class FakeModel:
+        def transcribe(self, audio_input, **kwargs):
+            seen_inputs.append(audio_input)
+            return [], SimpleNamespace(language="id")
+
+    transcribe_segments(wav_path, model_factory=lambda **_: FakeModel())
+    assert len(seen_inputs) == 1
+    arr = seen_inputs[0]
+    assert isinstance(arr, np.ndarray)
+    assert arr.dtype == np.float32
+    assert arr.shape == (len(samples),)
+    assert float(np.max(arr)) <= 1.0
+    assert float(np.min(arr)) >= -1.0
+    assert abs(float(arr[1]) - 0.5) < 1e-4
+
+
+def test_generate_clip_subtitles_with_segments_logs_exception_to_stderr(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import worker.media.subtitle as sub_mod
+
+    src = tmp_path / "src.mp4"
+    src.write_bytes(b"video")
+    work = tmp_path / "work"
+    work.mkdir()
+
+    monkeypatch.setattr(sub_mod, "extract_clip_audio", lambda *a, **kw: work / "audio.wav")
+
+    def boom(*a, **kw):
+        raise TypeError("open() got an unexpected keyword argument 'metadata_errors'")
+
+    monkeypatch.setattr(sub_mod, "transcribe_segments", boom)
+
+    ass_path, segs = sub_mod.generate_clip_subtitles_with_segments(
+        src,
+        work,
+        clip_start_sec=0.0,
+        clip_end_sec=10.0,
+    )
+    assert ass_path is None
+    assert segs == []
+    err = capsys.readouterr().err
+    assert "[subtitle] Warning:" in err
+    assert "TypeError" in err
+    assert "metadata_errors" in err

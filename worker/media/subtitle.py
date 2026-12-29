@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
+import wave
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -358,6 +360,29 @@ def write_ass_from_segments(
     return output_ass_path
 
 
+def _load_pcm16_mono_wav_float32(media_path: Path) -> Any | None:
+    """Load 16kHz mono 16-bit PCM WAV into a normalized float32 numpy array.
+
+    Bypasses faster-whisper's PyAV decode_audio() path, which crashes on av>=19
+    due to the removed `metadata_errors` argument.
+    Returns None if the file is not a matching PCM16 mono 16kHz WAV.
+    """
+    try:
+        with wave.open(str(media_path), "rb") as wf:
+            if wf.getnchannels() != 1 or wf.getsampwidth() != 2 or wf.getframerate() != 16000:
+                return None
+            pcm_bytes = wf.readframes(wf.getnframes())
+    except (wave.Error, EOFError, OSError):
+        return None
+
+    if not pcm_bytes:
+        return None
+
+    import numpy as np
+
+    return np.frombuffer(pcm_bytes, dtype=np.int16).astype(np.float32) / 32768.0
+
+
 def transcribe_segments(
     media_path: Path,
     *,
@@ -383,8 +408,9 @@ def transcribe_segments(
     if hotwords and hotwords.strip():
         transcribe_kwargs["hotwords"] = hotwords.strip()
 
+    audio_input = _load_pcm16_mono_wav_float32(media_path)
     raw_segments, _info = model.transcribe(
-        str(media_path),
+        audio_input if audio_input is not None else str(media_path),
         **transcribe_kwargs,
     )
 
@@ -478,7 +504,11 @@ def generate_clip_subtitles_with_segments(
         ass_path = work_dir / "subtitles.ass"
         written = write_ass_from_segments(segments, ass_path, style=style)
         return written, segments_to_dicts(segments)
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"[subtitle] Warning: failed to generate subtitles: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
         return None, []
 
 
@@ -521,5 +551,9 @@ def generate_clip_subtitles_best_effort(
             ass_path,
             **kwargs,
         )
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"[subtitle] Warning: failed to generate subtitles: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
         return None
