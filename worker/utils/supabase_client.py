@@ -465,6 +465,68 @@ class SupabaseRepository:
 
         return self._run("is_queue_paused", _query)
 
+    def get_tiktok_refresh_token(self) -> str | None:
+        """Return latest persisted TikTok refresh_token from app_settings, or None."""
+        def _query() -> str | None:
+            resp = (
+                self._client.table("app_settings")
+                .select("value")
+                .eq("key", "tiktok_oauth_tokens")
+                .limit(1)
+                .execute()
+            )
+            if not resp.data:
+                return None
+            val = resp.data[0].get("value")
+            if isinstance(val, dict):
+                token = str(val.get("refresh_token") or "").strip()
+                return token or None
+            return None
+
+        return self._run("get_tiktok_refresh_token", _query)
+
+    def save_tiktok_oauth_tokens(
+        self,
+        *,
+        refresh_token: str,
+        open_id: str | None = None,
+        scope: str | None = None,
+        refresh_expires_in: int | None = None,
+    ) -> dict[str, Any]:
+        """Persist rotated TikTok OAuth refresh_token inside app_settings."""
+        normalized_token = refresh_token.strip()
+        if not normalized_token:
+            raise ValueError("refresh_token must be non-empty.")
+
+        updated_at = datetime.now(timezone.utc).isoformat()
+        value_payload: dict[str, Any] = {
+            "refresh_token": normalized_token,
+            "updated_at": updated_at,
+        }
+        if open_id:
+            value_payload["open_id"] = str(open_id)
+        if scope:
+            value_payload["scope"] = str(scope)
+        if refresh_expires_in is not None:
+            value_payload["refresh_expires_in"] = int(refresh_expires_in)
+
+        def _upsert() -> dict[str, Any]:
+            resp = (
+                self._client.table("app_settings")
+                .upsert(
+                    {
+                        "key": "tiktok_oauth_tokens",
+                        "value": value_payload,
+                        "updated_at": updated_at,
+                    },
+                    on_conflict="key",
+                )
+                .execute()
+            )
+            return resp.data[0]["value"] if resp.data and isinstance(resp.data[0].get("value"), dict) else value_payload
+
+        return self._run("save_tiktok_oauth_tokens", _upsert)
+
     def get_clip(self, clip_id: str) -> dict[str, Any] | None:
         """Fetch a single clip row by UUID."""
         def _get() -> dict[str, Any] | None:

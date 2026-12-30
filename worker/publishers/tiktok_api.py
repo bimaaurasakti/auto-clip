@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import sys
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -21,14 +22,14 @@ SINGLE_CHUNK_MAX_BYTES = 64 * 1024 * 1024
 MULTI_CHUNK_SIZE_BYTES = 10 * 1024 * 1024
 
 
-def refresh_tiktok_access_token(
+def refresh_tiktok_token_bundle(
     client: httpx.Client,
     *,
     client_key: str,
     client_secret: str,
     refresh_token: str,
-) -> str:
-    """Exchange a TikTok OAuth2 refresh_token for a fresh access_token."""
+) -> dict[str, Any]:
+    """Exchange a TikTok OAuth2 refresh_token and return access + rotated refresh token fields."""
     resp = client.post(
         TIKTOK_OAUTH_TOKEN_URL,
         headers={"Content-Type": "application/x-www-form-urlencoded"},
@@ -49,25 +50,59 @@ def refresh_tiktok_access_token(
     access_token = str(payload.get("access_token") or "").strip()
     if not access_token:
         raise RuntimeError("TikTok token refresh response missing access_token.")
-    return access_token
+    rotated_refresh = str(payload.get("refresh_token") or "").strip() or None
+    return {
+        "access_token": access_token,
+        "refresh_token": rotated_refresh,
+        "open_id": str(payload["open_id"]).strip() if payload.get("open_id") else None,
+        "scope": str(payload["scope"]).strip() if payload.get("scope") else None,
+        "refresh_expires_in": payload.get("refresh_expires_in"),
+    }
+
+
+def refresh_tiktok_access_token(
+    client: httpx.Client,
+    *,
+    client_key: str,
+    client_secret: str,
+    refresh_token: str,
+) -> str:
+    """Exchange a TikTok OAuth2 refresh_token for a fresh access_token."""
+    return str(
+        refresh_tiktok_token_bundle(
+            client,
+            client_key=client_key,
+            client_secret=client_secret,
+            refresh_token=refresh_token,
+        )["access_token"]
+    )
 
 
 def resolve_tiktok_access_token(
     settings: Settings,
     *,
     client: httpx.Client,
+    refresh_token_override: str | None = None,
+    on_refresh_token: Callable[[dict[str, Any]], Any] | None = None,
 ) -> str:
-    """Return a valid TikTok access token via OAuth refresh or static fallback."""
-    if settings.has_tiktok_oauth_config:
-        assert settings.tiktok_client_key is not None
-        assert settings.tiktok_client_secret is not None
-        assert settings.tiktok_refresh_token is not None
-        return refresh_tiktok_access_token(
+    """Return a valid TikTok access token via OAuth refresh (persisting rotation) or static fallback."""
+    effective_refresh_token = (refresh_token_override or "").strip() or settings.tiktok_refresh_token
+    if settings.tiktok_client_key and settings.tiktok_client_secret and effective_refresh_token:
+        bundle = refresh_tiktok_token_bundle(
             client,
             client_key=settings.tiktok_client_key,
             client_secret=settings.tiktok_client_secret,
-            refresh_token=settings.tiktok_refresh_token,
+            refresh_token=effective_refresh_token,
         )
+        if bundle.get("refresh_token") and on_refresh_token is not None:
+            try:
+                on_refresh_token(bundle)
+            except Exception as save_exc:  # noqa: BLE001
+                print(
+                    f"[tiktok] Warning: failed to persist rotated refresh_token: {save_exc}",
+                    file=sys.stderr,
+                )
+        return str(bundle["access_token"])
     if settings.tiktok_access_token:
         return settings.tiktok_access_token
     raise RuntimeError(
@@ -160,9 +195,17 @@ def publish_tiktok_video(
     http_client: httpx.Client | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     clock_fn: Callable[[], float] = time.monotonic,
+    token_loader: Callable[[], str | None] | None = None,
+    token_saver: Callable[[dict[str, Any]], Any] | None = None,
 ) -> PublishPlatformResult:
     """Upload a vertical MP4 clip to TikTok via Content Posting API v2 (inbox or direct)."""
-    if not settings.has_tiktok_publish_config:
+    override_refresh = token_loader() if token_loader is not None else None
+    has_runtime_oauth = bool(
+        settings.tiktok_client_key
+        and settings.tiktok_client_secret
+        and (override_refresh or "").strip()
+    )
+    if not settings.has_tiktok_publish_config and not has_runtime_oauth:
         return PublishPlatformResult.failed(
             "tiktok",
             "Missing TikTok config (TIKTOK_CLIENT_KEY/SECRET/REFRESH_TOKEN or TIKTOK_ACCESS_TOKEN).",
@@ -201,7 +244,12 @@ def publish_tiktok_video(
             }
 
         with http_client_scope(http_client, timeout=120.0) as client:
-            access_token = resolve_tiktok_access_token(settings, client=client)
+            access_token = resolve_tiktok_access_token(
+                settings,
+                client=client,
+                refresh_token_override=override_refresh,
+                on_refresh_token=token_saver,
+            )
             headers = {
                 "Authorization": f"Bearer {access_token}",
                 "Content-Type": "application/json; charset=UTF-8",

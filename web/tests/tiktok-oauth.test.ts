@@ -147,4 +147,51 @@ describe("TikTok OAuth handlers", () => {
     expect(data.openId).toBe("oid_9");
     expect(okRes.headers.get("set-cookie")).toContain("Max-Age=0");
   });
+
+  it("persists TikTok OAuth tokens via saveTokens callback when exchanging code", async () => {
+    const fakeFetch = vi.fn().mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          access_token: "act_2",
+          refresh_token: "rft_auto_save_999",
+          open_id: "oid_77",
+          scope: "user.info.basic,video.upload",
+          expires_in: 86400,
+          refresh_expires_in: 31536000,
+        }),
+        { status: 200, headers: { "Content-Type": "application/json" } },
+      ),
+    );
+    const saveTokensMock = vi.fn().mockResolvedValue(undefined);
+    const handlers = createTikTokOAuthHandlers(configuredEnv, fakeFetch, {
+      saveTokens: saveTokensMock,
+    });
+    const cookieValue = encodeOAuthCookieValue({
+      state: "st_save",
+      codeVerifier: "ver_save",
+      redirectUri: "https://auto-clip-lake.vercel.app/tiktok/callback",
+    });
+
+    const req = new NextRequest(
+      "https://auto-clip-lake.vercel.app/api/tiktok/oauth/exchange",
+      {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          cookie: `${TIKTOK_OAUTH_COOKIE_NAME}=${cookieValue}`,
+        },
+        body: JSON.stringify({ code: "code_save", state: "st_save" }),
+      },
+    );
+    const res = await handlers.exchange(req);
+    expect(res.status).toBe(200);
+    const data = await res.json();
+    expect(data.savedToSupabase).toBe(true);
+    expect(saveTokensMock).toHaveBeenCalledWith({
+      refreshToken: "rft_auto_save_999",
+      openId: "oid_77",
+      scope: "user.info.basic,video.upload",
+      refreshExpiresIn: 31536000,
+    });
+  });
 });

@@ -43,6 +43,8 @@ def _publish_single_platform(
     youtube_fn,
     instagram_fn,
     tiktok_fn,
+    tiktok_token_loader=None,
+    tiktok_token_saver=None,
 ) -> PublishPlatformResult:
     try:
         if platform == "youtube":
@@ -59,6 +61,14 @@ def _publish_single_platform(
         if platform == "instagram":
             return instagram_fn(clip, settings=settings)
         if platform == "tiktok":
+            if tiktok_fn is publish_tiktok_video and (tiktok_token_loader is not None or tiktok_token_saver is not None):
+                return tiktok_fn(
+                    clip,
+                    settings=settings,
+                    video_path=local_video_path,
+                    token_loader=tiktok_token_loader,
+                    token_saver=tiktok_token_saver,
+                )
             return tiktok_fn(clip, settings=settings, video_path=local_video_path)
         return PublishPlatformResult.failed(platform, f"Unsupported publish platform: {platform}")
     except Exception as exc:  # noqa: BLE001
@@ -161,6 +171,24 @@ def run_publisher(
             except Exception:  # noqa: BLE001
                 local_thumbnail_path = None
 
+        tiktok_token_loader = (
+            sb_repo.get_tiktok_refresh_token
+            if hasattr(sb_repo, "get_tiktok_refresh_token")
+            else None
+        )
+        tiktok_token_saver = (
+            (
+                lambda bundle: sb_repo.save_tiktok_oauth_tokens(
+                    refresh_token=str(bundle["refresh_token"]),
+                    open_id=bundle.get("open_id"),
+                    scope=bundle.get("scope"),
+                    refresh_expires_in=bundle.get("refresh_expires_in"),
+                )
+            )
+            if hasattr(sb_repo, "save_tiktok_oauth_tokens")
+            else None
+        )
+
         new_results: dict[str, PublishPlatformResult] = {}
         if runnable_now:
             with ThreadPoolExecutor(max_workers=min(3, len(runnable_now))) as pool:
@@ -175,6 +203,8 @@ def run_publisher(
                         youtube_fn=youtube_fn,
                         instagram_fn=instagram_fn,
                         tiktok_fn=tiktok_fn,
+                        tiktok_token_loader=tiktok_token_loader,
+                        tiktok_token_saver=tiktok_token_saver,
                     )
                     for platform in runnable_now
                 }

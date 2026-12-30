@@ -18,6 +18,7 @@ class InMemoryTableQuery:
         self._rows = rows
         self._op: str = "select"
         self._payload: Any = None
+        self._on_conflict: str | None = None
         self._filters: list[tuple[str, str, Any]] = []
         self._orders: list[tuple[str, bool]] = []
         self._limit: int | None = None
@@ -30,6 +31,17 @@ class InMemoryTableQuery:
     def insert(self, payload: dict[str, Any] | list[dict[str, Any]]) -> InMemoryTableQuery:
         self._op = "insert"
         self._payload = payload
+        return self
+
+    def upsert(
+        self,
+        payload: dict[str, Any] | list[dict[str, Any]],
+        *,
+        on_conflict: str | None = None,
+    ) -> InMemoryTableQuery:
+        self._op = "upsert"
+        self._payload = payload
+        self._on_conflict = on_conflict
         return self
 
     def update(self, payload: dict[str, Any]) -> InMemoryTableQuery:
@@ -88,6 +100,24 @@ class InMemoryTableQuery:
         return True
 
     def execute(self) -> SimpleNamespace:
+        if self._op == "upsert":
+            items = self._payload if isinstance(self._payload, list) else [self._payload]
+            results = []
+            conflict_col = (self._on_conflict or "id").split(",")[0].strip()
+            for item in items:
+                existing = next(
+                    (r for r in self._rows if r.get(conflict_col) == item.get(conflict_col)),
+                    None,
+                )
+                if existing is not None:
+                    existing.update(item)
+                    results.append(dict(existing))
+                else:
+                    record = dict(item)
+                    self._rows.append(record)
+                    results.append(dict(record))
+            return SimpleNamespace(data=results)
+
         if self._op == "insert":
             items = self._payload if isinstance(self._payload, list) else [self._payload]
             inserted = []
@@ -589,3 +619,24 @@ def test_pick_next_queue_item_breaks_queue_order_ties_by_created_at() -> None:
     picked = repo.pick_next_queue_item()
     assert picked is not None
     assert picked["id"] == "q-older"
+
+
+def test_get_and_save_tiktok_oauth_tokens_in_app_settings() -> None:
+    fake = FakeSupabaseClient()
+    fake.tables["app_settings"] = []
+    repo = SupabaseRepository(fake)
+
+    assert repo.get_tiktok_refresh_token() is None
+
+    saved = repo.save_tiktok_oauth_tokens(
+        refresh_token="rt-new-123",
+        open_id="oid-42",
+        scope="user.info.basic,video.upload",
+        refresh_expires_in=31536000,
+    )
+    assert saved["refresh_token"] == "rt-new-123"
+    assert repo.get_tiktok_refresh_token() == "rt-new-123"
+
+    # Second save overwrites existing key
+    repo.save_tiktok_oauth_tokens(refresh_token="rt-rotated-456")
+    assert repo.get_tiktok_refresh_token() == "rt-rotated-456"

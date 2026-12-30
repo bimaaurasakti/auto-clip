@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { type WebEnv, getWebEnv } from "@/lib/env";
+import { createSupabaseWebRepository } from "@/lib/supabase";
 import {
   TIKTOK_OAUTH_COOKIE_MAX_AGE_SEC,
   TIKTOK_OAUTH_COOKIE_NAME,
@@ -19,9 +20,21 @@ export function resolveTikTokRedirectUri(req: NextRequest, cfg: WebEnv): string 
   return `${origin}/tiktok/callback`;
 }
 
+export interface TikTokOAuthTokenSaveInput {
+  refreshToken: string;
+  openId?: string | null;
+  scope?: string | null;
+  refreshExpiresIn?: number | null;
+}
+
+export interface TikTokOAuthHandlerDeps {
+  saveTokens?: (input: TikTokOAuthTokenSaveInput) => Promise<void>;
+}
+
 export function createTikTokOAuthHandlers(
   cfg: WebEnv = getWebEnv(),
   fetchFn: typeof fetch = fetch,
+  deps?: TikTokOAuthHandlerDeps,
 ) {
   async function start(req: NextRequest): Promise<NextResponse> {
     if (!cfg.hasTiktokOauthApp || !cfg.tiktokClientKey || !cfg.tiktokClientSecret) {
@@ -124,6 +137,28 @@ export function createTikTokOAuthHandlers(
         fetchFn,
       );
 
+      const saveInput: TikTokOAuthTokenSaveInput = {
+        refreshToken: tokens.refresh_token,
+        openId: tokens.open_id ?? null,
+        scope: tokens.scope ?? cfg.tiktokScopes,
+        refreshExpiresIn: tokens.refresh_expires_in ?? null,
+      };
+      let savedToSupabase = false;
+      if (deps?.saveTokens) {
+        await deps.saveTokens(saveInput);
+        savedToSupabase = true;
+      } else if (cfg.hasSupabase) {
+        try {
+          const repo = createSupabaseWebRepository(cfg);
+          if (typeof repo.saveTikTokOAuthTokens === "function") {
+            await repo.saveTikTokOAuthTokens(saveInput);
+            savedToSupabase = true;
+          }
+        } catch {
+          // Best-effort: still return token payload if Supabase persistence fails
+        }
+      }
+
       const res = NextResponse.json({
         ok: true,
         openId: tokens.open_id ?? null,
@@ -131,6 +166,7 @@ export function createTikTokOAuthHandlers(
         expiresIn: tokens.expires_in ?? null,
         refreshExpiresIn: tokens.refresh_expires_in ?? null,
         refreshToken: tokens.refresh_token,
+        savedToSupabase,
       });
 
       res.cookies.set(TIKTOK_OAUTH_COOKIE_NAME, "", {

@@ -70,6 +70,12 @@ export interface WebRepository {
   deleteQueueItem(id: string): Promise<void>;
   getQueuePauseState(): Promise<QueuePauseState>;
   setQueuePaused(paused: boolean): Promise<QueuePauseState>;
+  saveTikTokOAuthTokens?(input: {
+    refreshToken: string;
+    openId?: string | null;
+    scope?: string | null;
+    refreshExpiresIn?: number | null;
+  }): Promise<void>;
   hasProcessedQueueSince(isoTimestamp: string): Promise<boolean>;
   listClips(
     status?: ClipValidationStatus | readonly ClipValidationStatus[],
@@ -549,6 +555,39 @@ export class SupabaseWebRepository implements WebRepository {
       updatedAt:
         typeof row?.updated_at === "string" ? row.updated_at : updatedAt,
     };
+  }
+
+  async saveTikTokOAuthTokens(input: {
+    refreshToken: string;
+    openId?: string | null;
+    scope?: string | null;
+    refreshExpiresIn?: number | null;
+  }): Promise<void> {
+    const updatedAt = new Date().toISOString();
+    const valuePayload: Record<string, unknown> = {
+      refresh_token: input.refreshToken.trim(),
+      updated_at: updatedAt,
+    };
+    if (input.openId) valuePayload.open_id = input.openId;
+    if (input.scope) valuePayload.scope = input.scope;
+    if (typeof input.refreshExpiresIn === "number") {
+      valuePayload.refresh_expires_in = input.refreshExpiresIn;
+    }
+
+    const { error } = await this.client.from("app_settings").upsert(
+      {
+        key: "tiktok_oauth_tokens",
+        value: valuePayload,
+        updated_at: updatedAt,
+      },
+      { onConflict: "key" },
+    );
+
+    if (error) {
+      throw new Error(
+        `Gagal menyimpan token OAuth TikTok ke Supabase: ${error.message}`,
+      );
+    }
   }
 
   async listClips(

@@ -203,3 +203,52 @@ def test_publish_tiktok_video_refreshes_access_token_when_oauth_configured() -> 
     assert "refresh_token=rt-789" in seen_refresh_body[0]
     assert seen_auth_headers == ["Bearer fresh-tt-token", "Bearer fresh-tt-token"]
 
+
+def test_publish_tiktok_video_uses_token_loader_and_persists_rotated_refresh_token_even_on_init_403() -> None:
+    seen_refresh_body: list[str] = []
+    saved_bundles: list[dict[str, object]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/v2/oauth/token/"):
+            seen_refresh_body.append(request.content.decode("utf-8"))
+            return httpx.Response(
+                200,
+                json={
+                    "access_token": "fresh-tt-token",
+                    "refresh_token": "rt-rotated-NEW",
+                    "open_id": "oid-1",
+                    "scope": "user.info.basic,video.upload",
+                    "refresh_expires_in": 31536000,
+                },
+            )
+        if request.url.path.endswith("/post/publish/inbox/video/init/"):
+            return httpx.Response(
+                403,
+                json={"error": {"code": "unaudited_client", "message": "Forbidden"}},
+            )
+        return httpx.Response(404)
+
+    settings = _settings(
+        tiktok_access_token=None,
+        tiktok_client_key="ck-123",
+        tiktok_client_secret="cs-456",
+        tiktok_refresh_token="rt-stale-env",
+        tiktok_upload_source="PULL_FROM_URL",
+    )
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        res = publish_tiktok_video(
+            {"tiktok_caption": "Test", "video_url": "https://cdn.example.com/clip.mp4"},
+            settings=settings,
+            http_client=client,
+            token_loader=lambda: "rt-latest-from-db",
+            token_saver=lambda bundle: saved_bundles.append(bundle),
+        )
+
+    assert res.status == "FAILED"
+    assert len(seen_refresh_body) == 1
+    assert "refresh_token=rt-latest-from-db" in seen_refresh_body[0]
+    assert len(saved_bundles) == 1
+    assert saved_bundles[0]["refresh_token"] == "rt-rotated-NEW"
+    assert saved_bundles[0]["open_id"] == "oid-1"
+
