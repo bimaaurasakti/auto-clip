@@ -137,25 +137,27 @@ export function createTikTokOAuthHandlers(
         fetchFn,
       );
 
-      const saveInput: TikTokOAuthTokenSaveInput = {
-        refreshToken: tokens.refresh_token,
-        openId: tokens.open_id ?? null,
-        scope: tokens.scope ?? cfg.tiktokScopes,
-        refreshExpiresIn: tokens.refresh_expires_in ?? null,
-      };
       let savedToSupabase = false;
-      if (deps?.saveTokens) {
-        await deps.saveTokens(saveInput);
-        savedToSupabase = true;
-      } else if (cfg.hasSupabase) {
-        try {
-          const repo = createSupabaseWebRepository(cfg);
-          if (typeof repo.saveTikTokOAuthTokens === "function") {
-            await repo.saveTikTokOAuthTokens(saveInput);
-            savedToSupabase = true;
+      if (tokens.refresh_token) {
+        const saveInput: TikTokOAuthTokenSaveInput = {
+          refreshToken: tokens.refresh_token,
+          openId: tokens.open_id ?? null,
+          scope: tokens.scope ?? cfg.tiktokScopes,
+          refreshExpiresIn: tokens.refresh_expires_in ?? null,
+        };
+        if (deps?.saveTokens) {
+          await deps.saveTokens(saveInput);
+          savedToSupabase = true;
+        } else if (cfg.hasSupabase) {
+          try {
+            const repo = createSupabaseWebRepository(cfg);
+            if (typeof repo.saveTikTokOAuthTokens === "function") {
+              await repo.saveTikTokOAuthTokens(saveInput);
+              savedToSupabase = true;
+            }
+          } catch {
+            // Best-effort: still return token payload if Supabase persistence fails
           }
-        } catch {
-          // Best-effort: still return token payload if Supabase persistence fails
         }
       }
 
