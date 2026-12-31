@@ -212,3 +212,27 @@ def test_sample_video_faces_streams_with_bounded_samples_and_releases_on_error(t
         enabled=True,
         analyzer_fn=boom,
     ) is None
+
+
+def test_analyze_clip_framing_best_effort_logs_error_to_stderr(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    video = tmp_path / "src.mp4"
+    video.write_bytes(b"fake")
+
+    def boom(*_a, **_k):
+        raise AttributeError("module 'cv2' has no attribute 'CascadeClassifier'")
+
+    result = analyze_clip_framing_best_effort(
+        video,
+        clip_start_sec=0.0,
+        clip_end_sec=5.0,
+        enabled=True,
+        analyzer_fn=boom,
+    )
+    assert result is None
+    err = capsys.readouterr().err
+    assert "[face_tracker] Warning:" in err
+    assert "AttributeError" in err
+    assert "CascadeClassifier" in err

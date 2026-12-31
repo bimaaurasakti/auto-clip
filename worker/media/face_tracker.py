@@ -4,6 +4,7 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from statistics import median
+import sys
 from typing import Any, Literal
 
 
@@ -473,5 +474,9 @@ def analyze_clip_framing_best_effort(
             sample_fps=sample_fps,
             analysis_width=analysis_width,
         )
-    except Exception:  # noqa: BLE001
+    except Exception as exc:  # noqa: BLE001
+        print(
+            f"[face_tracker] Warning: failed to analyze clip framing: {type(exc).__name__}: {exc}",
+            file=sys.stderr,
+        )
         return None
