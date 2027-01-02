@@ -245,6 +245,8 @@ def _run_pipeline_and_render(
             else:
                 cut_fn(src_path, out_path, **cut_kwargs)
             rendered_items.append((clip, out_path, saved_clean_path, subtitle_segments))
+        except BotBlockError:
+            raise
         except Exception as exc:  # noqa: BLE001
             errors.append(f"clip_rank_{clip.rank}: {exc}")
         finally:

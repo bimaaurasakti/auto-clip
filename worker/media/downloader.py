@@ -146,6 +146,13 @@ def _run_yt_dlp_with_cookie_fallback(
         )
         retry_extra = [*base_extra, "--extractor-args", "youtube:player_client=android_vr,tv,web"]
         res = run_cmd(build_cmd(cookie_args, retry_extra), capture_output=True, text=True, check=False)
+    elif res.returncode != 0 and _is_bot_block(res.stderr or ""):
+        print(
+            "[downloader] Warning: yt-dlp hit YouTube bot-block/429; retrying with player_client=android_vr,tv,web.",
+            file=sys.stderr,
+        )
+        retry_extra = [*base_extra, "--extractor-args", "youtube:player_client=android_vr,tv,web"]
+        res = run_cmd(build_cmd(cookie_args, retry_extra), capture_output=True, text=True, check=False)
 
     return res, cookies_used, cookies_invalid
 

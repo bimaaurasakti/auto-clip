@@ -316,3 +316,74 @@ def test_download_clip_segment_logs_segment_stderr_before_full_fallback(
     assert "[downloader] Warning:" in err
     assert "section download timed out" in err
 
+
+def test_download_clip_segment_retries_with_alt_player_client_on_bot_block_and_succeeds(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        if len(calls) == 1:
+            return SimpleNamespace(
+                returncode=1,
+                stdout="",
+                stderr=(
+                    "WARNING: [youtube] abc: Unable to download webpage: HTTP Error 429: Too Many Requests\n"
+                    "ERROR: [youtube] abc: Sign in to confirm you're not a bot."
+                ),
+            )
+        out_idx = cmd.index("-o") + 1
+        out_path = Path(cmd[out_idx].replace("%(ext)s", "mp4"))
+        out_path.write_bytes(b"fake-mp4")
+        return SimpleNamespace(returncode=0, stdout="", stderr="")
+
+    path, buf_start, _ = download_clip_segment(
+        "https://www.youtube.com/watch?v=abc",
+        start_sec=10.0,
+        end_sec=20.0,
+        output_dir=tmp_path,
+        padding_sec=5.0,
+        run_cmd=fake_run,
+    )
+
+    assert path.exists()
+    assert buf_start == 5.0
+    assert len(calls) == 2
+    assert "--download-sections" in calls[1]
+    assert "--extractor-args" in calls[1]
+    ea_idx = calls[1].index("--extractor-args")
+    assert calls[1][ea_idx + 1] == "youtube:player_client=android_vr,tv,web"
+    assert "[downloader] Warning:" in capsys.readouterr().err
+
+
+def test_download_clip_segment_raises_bot_block_after_alt_player_client_fails(
+    tmp_path: Path,
+) -> None:
+    calls: list[list[str]] = []
+
+    def fake_run(cmd, **kwargs):
+        calls.append(cmd)
+        return SimpleNamespace(
+            returncode=1,
+            stdout="",
+            stderr=(
+                "WARNING: [youtube] abc: Unable to download webpage: HTTP Error 429: Too Many Requests\n"
+                "ERROR: [youtube] abc: Sign in to confirm you're not a bot."
+            ),
+        )
+
+    with pytest.raises(BotBlockError) as exc_info:
+        download_clip_segment(
+            "https://www.youtube.com/watch?v=abc",
+            start_sec=10.0,
+            end_sec=20.0,
+            output_dir=tmp_path,
+            run_cmd=fake_run,
+        )
+
+    assert len(calls) == 2
+    assert "YOUTUBE_COOKIES_TXT" in str(exc_info.value)
+
+

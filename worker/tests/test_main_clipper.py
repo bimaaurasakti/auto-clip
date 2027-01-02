@@ -933,3 +933,56 @@ def test_run_local_clipper_returns_skipped_manifest_when_all_clips_below_thresho
     assert summary["rendered_clips"] == []
     assert "75" in summary["skip_reason"]
     assert Path(summary["manifest_path"]).exists()
+
+
+def test_run_cloud_clipper_marks_retry_tomorrow_and_fails_fast_on_clip_bot_block(
+    tmp_path: Path,
+) -> None:
+    from worker.main_clipper import run_cloud_clipper
+    from worker.media.downloader import BotBlockError
+
+    settings = _make_cloud_settings(tmp_path)
+    ctx, s1, s2, s3 = _sample_stage_outputs()
+    repo = _LocalFakeRepo(
+        queue_rows=[
+            {
+                "id": "q-bot-block",
+                "youtube_url": ctx.youtube_url,
+                "youtube_video_id": ctx.youtube_video_id,
+                "status": "QUEUED",
+                "retry_count": 0,
+            }
+        ]
+    )
+    storage = _LocalFakeStorage()
+    download_calls = 0
+
+    def fake_download(*args, **kwargs):
+        nonlocal download_calls
+        download_calls += 1
+        raise BotBlockError(
+            "YouTube blocked unauthenticated yt-dlp access from this runner IP."
+        )
+
+    def fail_if_cut_called(*args, **kwargs):
+        raise AssertionError("cut_fn should not be called after BotBlockError")
+
+    result = run_cloud_clipper(
+        settings=settings,
+        repo=repo,
+        storage=storage,
+        genai_client=object(),
+        fetch_context_fn=lambda *a, **k: ctx,
+        stage1_fn=lambda *a, **k: s1,
+        stage2_fn=lambda *a, **k: s2,
+        stage3_fn=lambda *a, **k: s3,
+        download_fn=fake_download,
+        cut_fn=fail_if_cut_called,
+    )
+
+    assert download_calls == 1
+    assert result["status"] == "RETRY_TOMORROW"
+    assert repo.queue_rows[0]["status"] == "RETRY_TOMORROW"
+    assert repo.queue_rows[0]["retry_count"] == 1
+    assert "blocked unauthenticated yt-dlp" in repo.queue_rows[0]["error_log"]
+

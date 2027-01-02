@@ -157,6 +157,8 @@ jobs:
             if [ "$COOKIE_LINES" -eq 0 ]; then
               echo "::warning::YOUTUBE_COOKIES_TXT is set but contains no active cookie entries."
             fi
+          else
+            echo "::warning::YOUTUBE_COOKIES_TXT secret is not set; yt-dlp will run unauthenticated and may hit YouTube bot-block/429."
           fi
 
       - name: Run AutoClip Worker
