@@ -25,9 +25,45 @@ export type PublishPlatform = (typeof PUBLISH_PLATFORMS)[number];
 
 export type PlatformPublishStatus =
   | "PUBLISHED"
+  | "PROCESSING"
   | "FAILED"
   | "SKIPPED"
   | "SCHEDULED";
+
+export const TIKTOK_PRIVACY_LEVELS = [
+  "PUBLIC_TO_EVERYONE",
+  "MUTUAL_FOLLOW_FRIENDS",
+  "FOLLOWER_OF_CREATOR",
+  "SELF_ONLY",
+] as const;
+
+export type TikTokPrivacyLevel = (typeof TIKTOK_PRIVACY_LEVELS)[number];
+
+export interface TikTokCreatorInfo {
+  creator_avatar_url: string | null;
+  creator_username: string | null;
+  creator_nickname: string;
+  privacy_level_options: TikTokPrivacyLevel[];
+  comment_disabled: boolean;
+  duet_disabled: boolean;
+  stitch_disabled: boolean;
+  max_video_post_duration_sec: number;
+  can_post: boolean;
+  cannot_post_reason: string | null;
+}
+
+export interface TikTokPostSettings {
+  privacy_level: TikTokPrivacyLevel;
+  disable_comment: boolean;
+  disable_duet: boolean;
+  disable_stitch: boolean;
+  brand_organic_toggle: boolean;
+  brand_content_toggle: boolean;
+  creator_nickname?: string | null;
+  creator_username?: string | null;
+  consent_accepted_at: string;
+  consent_policy_version: "music_only" | "branded_and_music";
+}
 
 export interface PlatformPublishResult {
   status: PlatformPublishStatus;
@@ -58,6 +94,7 @@ export interface ClipUpdatePatch {
   ig_caption?: string | null;
   target_platforms?: string[];
   publish_results?: Record<string, unknown>;
+  tiktok_post_settings?: TikTokPostSettings | null;
   scheduled_at?: string | null;
   validation_status?: ClipValidationStatus;
   validated_at?: string | null;
@@ -109,6 +146,7 @@ export interface ClipItem {
   validation_status: ClipValidationStatus;
   target_platforms: string[];
   publish_results: Record<string, unknown>;
+  tiktok_post_settings?: TikTokPostSettings | null;
   scheduled_at: string | null;
   validated_at: string | null;
   views_count: number;

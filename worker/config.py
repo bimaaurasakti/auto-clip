@@ -40,7 +40,7 @@ class Settings:
     tiktok_client_secret: str | None = None
     tiktok_refresh_token: str | None = None
     tiktok_access_token: str | None = None
-    tiktok_post_mode: str = "inbox"
+    tiktok_post_mode: str = "direct"
     tiktok_privacy_level: str = "SELF_ONLY"
     tiktok_upload_source: str = "FILE_UPLOAD"
     tiktok_poll_interval_sec: int = 5
@@ -183,7 +183,7 @@ def load_settings(require_gemini_key: bool = True, require_cloud: bool = False) 
         tiktok_client_secret=_optional_env("TIKTOK_CLIENT_SECRET"),
         tiktok_refresh_token=_optional_env("TIKTOK_REFRESH_TOKEN"),
         tiktok_access_token=_optional_env("TIKTOK_ACCESS_TOKEN"),
-        tiktok_post_mode=_env_or_default("TIKTOK_POST_MODE", "inbox").lower(),
+        tiktok_post_mode=_env_or_default("TIKTOK_POST_MODE", "direct").lower(),
         tiktok_privacy_level=_env_or_default("TIKTOK_PRIVACY_LEVEL", "SELF_ONLY").upper(),
         tiktok_upload_source=_env_or_default("TIKTOK_UPLOAD_SOURCE", "FILE_UPLOAD").upper(),
         tiktok_poll_interval_sec=max(1, int(_env_or_default("TIKTOK_POLL_INTERVAL_SEC", "5"))),

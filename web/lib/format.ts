@@ -161,6 +161,16 @@ export function resolvePlatformPublishSummaries(
       };
     }
 
+    if (rawStatus === "PROCESSING") {
+      return {
+        platform,
+        label: PLATFORM_LABELS[platform],
+        state: "PUBLISHING",
+        url: null,
+        error: null,
+      };
+    }
+
     if (clip.validation_status === "PUBLISHING") {
       return {
         platform,

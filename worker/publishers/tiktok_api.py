@@ -18,8 +18,28 @@ from worker.publishers.models import (
 
 TIKTOK_API_BASE = "https://open.tiktokapis.com/v2"
 TIKTOK_OAUTH_TOKEN_URL = f"{TIKTOK_API_BASE}/oauth/token/"
+TIKTOK_CREATOR_INFO_URL = f"{TIKTOK_API_BASE}/post/publish/creator_info/query/"
 SINGLE_CHUNK_MAX_BYTES = 64 * 1024 * 1024
 MULTI_CHUNK_SIZE_BYTES = 10 * 1024 * 1024
+
+
+def query_tiktok_creator_info(
+    client: httpx.Client,
+    *,
+    access_token: str,
+) -> dict[str, Any]:
+    """Query TikTok creator_info endpoint to inspect posting limits, duration cap, and interaction settings."""
+    resp = client.post(
+        TIKTOK_CREATOR_INFO_URL,
+        headers={
+            "Authorization": f"Bearer {access_token}",
+            "Content-Type": "application/json; charset=UTF-8",
+        },
+        json={},
+    )
+    payload = _check_tiktok_envelope(resp, "creator_info")
+    data = payload.get("data")
+    return dict(data) if isinstance(data, Mapping) else {}
 
 
 def refresh_tiktok_token_bundle(
@@ -225,23 +245,22 @@ def publish_tiktok_video(
             video_url=video_url,
         )
 
-        if post_mode == "inbox":
-            init_url = f"{TIKTOK_API_BASE}/post/publish/inbox/video/init/"
-            init_body: dict[str, Any] = {"source_info": source_info}
-        else:
-            init_url = f"{TIKTOK_API_BASE}/post/publish/video/init/"
-            caption = str(clip.get("tiktok_caption") or clip.get("hook_text") or "").strip()[:2200]
-            post_info: dict[str, Any] = {
-                "title": caption,
-                "privacy_level": settings.tiktok_privacy_level,
-            }
-            cover_ms = clip.get("cover_timestamp_ms")
-            if cover_ms is not None:
-                post_info["video_cover_timestamp_ms"] = max(0, int(cover_ms))
-            init_body = {
-                "post_info": post_info,
-                "source_info": source_info,
-            }
+        raw_post_settings = clip.get("tiktok_post_settings")
+        post_settings: Mapping[str, Any] | None = (
+            raw_post_settings if isinstance(raw_post_settings, Mapping) else None
+        )
+
+        if post_mode == "direct" and post_settings is not None:
+            selected_privacy = (
+                str(post_settings.get("privacy_level") or settings.tiktok_privacy_level)
+                .strip()
+                .upper()
+            )
+            if bool(post_settings.get("brand_content_toggle")) and selected_privacy == "SELF_ONLY":
+                return PublishPlatformResult.failed(
+                    "tiktok",
+                    "Branded content visibility cannot be set to private.",
+                )
 
         with http_client_scope(http_client, timeout=120.0) as client:
             access_token = resolve_tiktok_access_token(
@@ -254,6 +273,80 @@ def publish_tiktok_video(
                 "Authorization": f"Bearer {access_token}",
                 "Content-Type": "application/json; charset=UTF-8",
             }
+
+            if post_mode == "inbox":
+                init_url = f"{TIKTOK_API_BASE}/post/publish/inbox/video/init/"
+                init_body: dict[str, Any] = {"source_info": source_info}
+            else:
+                init_url = f"{TIKTOK_API_BASE}/post/publish/video/init/"
+                caption = str(clip.get("tiktok_caption") or clip.get("hook_text") or "").strip()[:2200]
+                privacy_level = settings.tiktok_privacy_level
+                post_info: dict[str, Any] = {
+                    "title": caption,
+                    "privacy_level": privacy_level,
+                }
+
+                if post_settings is not None:
+                    creator_info = query_tiktok_creator_info(client, access_token=access_token)
+                    max_duration = creator_info.get("max_video_post_duration_sec")
+                    start_t = clip.get("start_time")
+                    end_t = clip.get("end_time")
+                    if (
+                        isinstance(max_duration, (int, float))
+                        and max_duration > 0
+                        and isinstance(start_t, (int, float))
+                        and isinstance(end_t, (int, float))
+                        and (end_t - start_t) > max_duration
+                    ):
+                        return PublishPlatformResult.failed(
+                            "tiktok",
+                            f"Video duration ({round(end_t - start_t)}s) exceeds TikTok creator limit ({int(max_duration)}s).",
+                        )
+
+                    privacy_level = (
+                        str(post_settings.get("privacy_level") or settings.tiktok_privacy_level)
+                        .strip()
+                        .upper()
+                    )
+                    allowed_privacies = creator_info.get("privacy_level_options")
+                    if (
+                        isinstance(allowed_privacies, list)
+                        and allowed_privacies
+                        and privacy_level not in [str(p).upper() for p in allowed_privacies]
+                    ):
+                        return PublishPlatformResult.failed(
+                            "tiktok",
+                            f"Privacy level '{privacy_level}' is not allowed for this TikTok creator.",
+                        )
+
+                    post_info = {
+                        "title": caption,
+                        "privacy_level": privacy_level,
+                        "disable_comment": True
+                        if creator_info.get("comment_disabled")
+                        else bool(post_settings.get("disable_comment", True)),
+                        "disable_duet": True
+                        if creator_info.get("duet_disabled")
+                        else bool(post_settings.get("disable_duet", True)),
+                        "disable_stitch": True
+                        if creator_info.get("stitch_disabled")
+                        else bool(post_settings.get("disable_stitch", True)),
+                        "brand_organic_toggle": bool(
+                            post_settings.get("brand_organic_toggle", False)
+                        ),
+                        "brand_content_toggle": bool(
+                            post_settings.get("brand_content_toggle", False)
+                        ),
+                    }
+
+                cover_ms = clip.get("cover_timestamp_ms")
+                if cover_ms is not None:
+                    post_info["video_cover_timestamp_ms"] = max(0, int(cover_ms))
+                init_body = {
+                    "post_info": post_info,
+                    "source_info": source_info,
+                }
+
             init_resp = client.post(init_url, headers=headers, json=init_body)
             init_payload = _check_tiktok_envelope(init_resp, "init")
             init_data = init_payload.get("data") or {}

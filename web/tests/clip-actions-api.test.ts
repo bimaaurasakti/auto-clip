@@ -720,4 +720,69 @@ describe("Clip Validation Actions API (/api/clips/[id]/approve & /api/clips/[id]
     expect(deleteR2Mock).toHaveBeenCalledWith("clips/vid/clip_1.mp4", { env: fullEnv });
     expect(deleteR2Mock).toHaveBeenCalledWith("clips/vid/clip_1_clean.mp4", { env: fullEnv });
   });
+
+  it("POST /api/clips/[id]/approve validates and persists tiktokPostSettings and rejects branded+SELF_ONLY", async () => {
+    const { client, rows } = createFakeClipsClient([
+      makeClipRow({
+        id: "clip-tt-approve-1",
+        validation_status: "PENDING_REVIEW",
+      }),
+    ]);
+    const repo = new SupabaseWebRepository(client);
+    const triggerMock = vi.fn().mockResolvedValue({ message: "Triggered" });
+    const handlers = createClipActionHandlers({
+      repo,
+      env: fullEnv,
+      triggerPublishWorkflow: triggerMock,
+    });
+
+    // Rejects Branded Content + SELF_ONLY (Point 3b)
+    const badRes = await handlers.approve(
+      new NextRequest("http://localhost:3000/api/clips/clip-tt-approve-1/approve", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          targetPlatforms: ["tiktok"],
+          tiktokPostSettings: {
+            privacy_level: "SELF_ONLY",
+            disable_comment: true,
+            disable_duet: true,
+            disable_stitch: true,
+            brand_organic_toggle: false,
+            brand_content_toggle: true,
+          },
+        }),
+      }),
+      { params: Promise.resolve({ id: "clip-tt-approve-1" }) },
+    );
+    expect(badRes.status).toBe(400);
+
+    // Accepts valid TikTok Direct Post settings
+    const okRes = await handlers.approve(
+      new NextRequest("http://localhost:3000/api/clips/clip-tt-approve-1/approve", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          targetPlatforms: ["tiktok"],
+          tiktokCaption: "Updated TikTok caption",
+          tiktokPostSettings: {
+            privacy_level: "PUBLIC_TO_EVERYONE",
+            disable_comment: false,
+            disable_duet: true,
+            disable_stitch: true,
+            brand_organic_toggle: true,
+            brand_content_toggle: false,
+            creator_nickname: "Bima Studio",
+            consent_accepted_at: "2027-01-02T05:00:00.000Z",
+          },
+        }),
+      }),
+      { params: Promise.resolve({ id: "clip-tt-approve-1" }) },
+    );
+    expect(okRes.status).toBe(200);
+    expect(rows[0].tiktok_post_settings?.privacy_level).toBe("PUBLIC_TO_EVERYONE");
+    expect(rows[0].tiktok_post_settings?.brand_organic_toggle).toBe(true);
+    expect(rows[0].tiktok_post_settings?.disable_comment).toBe(false);
+    expect(rows[0].tiktok_post_settings?.consent_policy_version).toBe("music_only");
+  });
 });

@@ -27,6 +27,10 @@ import {
 } from "@phosphor-icons/react";
 import { StatusBadge } from "@/components/StatusBadge";
 import {
+  TikTokDirectPostModal,
+  type TikTokModalResultPayload,
+} from "@/components/TikTokDirectPostModal";
+import {
   formatClipDuration,
   formatCompactNumber,
   formatRelativeOrDate,
@@ -50,6 +54,7 @@ import {
   type ClipItem,
   type PublishPlatform,
   type SubtitleSegment,
+  type TikTokPostSettings,
 } from "@/lib/types";
 
 interface ClipCardProps {
@@ -202,6 +207,12 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
   );
   const [actionError, setActionError] = useState<string | null>(null);
   const [actionInfo, setActionInfo] = useState<string | null>(null);
+  const [tiktokModalOpen, setTiktokModalOpen] = useState(false);
+  const [tiktokModalMode, setTiktokModalMode] = useState<
+    "direct_now" | "configure_schedule"
+  >("direct_now");
+  const [pendingApproveAfterTikTok, setPendingApproveAfterTikTok] =
+    useState(false);
 
   const serverPublishHash = JSON.stringify(clip.publish_results ?? {});
 
@@ -216,6 +227,7 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
       subtitle_segments: clip.subtitle_segments,
       validation_status: clip.validation_status,
       publish_results: clip.publish_results,
+      tiktok_post_settings: clip.tiktok_post_settings,
       target_platforms: clip.target_platforms,
       scheduled_at: clip.scheduled_at,
       validated_at: clip.validated_at,
@@ -331,21 +343,10 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
     });
   }
 
-  async function handleApproveAndPublish() {
-    if (!isEditable || submittingAction !== null) {
-      return;
-    }
-    if (selectedPlatforms.length === 0) {
-      setActionError("Pilih minimal satu platform tujuan publikasi.");
-      return;
-    }
-    if (isYtTitleTooLong) {
-      setActionError(
-        `Judul YouTube Shorts maksimal ${YT_TITLE_MAX_LENGTH} karakter.`,
-      );
-      return;
-    }
-
+  async function submitApproveRequest(options?: {
+    tiktokCaptionOverride?: string;
+    tiktokPostSettings?: TikTokPostSettings;
+  }) {
     const parsedScheduledIso = scheduleEnabled
       ? parseDateTimeLocalToIso(scheduleLocalInput)
       : null;
@@ -353,6 +354,11 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
       setActionError("Pilih tanggal dan waktu jadwal publikasi yang valid.");
       return;
     }
+
+    const effectiveTikTokCaption =
+      options?.tiktokCaptionOverride !== undefined
+        ? options.tiktokCaptionOverride
+        : tiktokCaption;
 
     setSubmittingAction("approve");
     setConfirmingReject(false);
@@ -368,10 +374,13 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
           body: JSON.stringify({
             ytTitle,
             ytDescription,
-            tiktokCaption,
+            tiktokCaption: effectiveTikTokCaption,
             igCaption,
             targetPlatforms: selectedPlatforms,
             scheduledAt: parsedScheduledIso,
+            ...(options?.tiktokPostSettings
+              ? { tiktokPostSettings: options.tiktokPostSettings }
+              : {}),
           }),
         },
       );
@@ -399,8 +408,11 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
           scheduled_at: parsedScheduledIso,
           yt_title: ytTitle.trim() || null,
           yt_description: ytDescription.trim() || null,
-          tiktok_caption: tiktokCaption.trim() || null,
+          tiktok_caption: effectiveTikTokCaption.trim() || null,
           ig_caption: igCaption.trim() || null,
+          ...(options?.tiktokPostSettings
+            ? { tiktok_post_settings: options.tiktokPostSettings }
+            : {}),
         }));
       }
 
@@ -415,6 +427,92 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
       setActionError("Gagal menghubungi server saat menerbitkan klip.");
     } finally {
       setSubmittingAction(null);
+    }
+  }
+
+  async function handleApproveAndPublish() {
+    if (!isEditable || submittingAction !== null) {
+      return;
+    }
+    if (selectedPlatforms.length === 0) {
+      setActionError("Pilih minimal satu platform tujuan publikasi.");
+      return;
+    }
+    if (isYtTitleTooLong) {
+      setActionError(
+        `Judul YouTube Shorts maksimal ${YT_TITLE_MAX_LENGTH} karakter.`,
+      );
+      return;
+    }
+
+    const parsedScheduledIso = scheduleEnabled
+      ? parseDateTimeLocalToIso(scheduleLocalInput)
+      : null;
+    if (scheduleEnabled && !parsedScheduledIso) {
+      setActionError("Pilih tanggal dan waktu jadwal publikasi yang valid.");
+      return;
+    }
+
+    // Enforce TikTok Content Sharing Guidelines (Points 1-4) whenever TikTok is targeted
+    const needsTikTokCompliance =
+      selectedPlatforms.includes("tiktok") && !lockedPublished.has("tiktok");
+    if (needsTikTokCompliance) {
+      setActionError(null);
+      setPendingApproveAfterTikTok(true);
+      setTiktokModalMode(
+        scheduleEnabled ? "configure_schedule" : "direct_now",
+      );
+      setTiktokModalOpen(true);
+      return;
+    }
+
+    await submitApproveRequest();
+  }
+
+  function handleOpenDirectTikTokModal() {
+    if (!isEditable || submittingAction !== null || lockedPublished.has("tiktok")) {
+      return;
+    }
+    setActionError(null);
+    setPendingApproveAfterTikTok(false);
+    setTiktokModalMode("direct_now");
+    setTiktokModalOpen(true);
+  }
+
+  function handleTikTokModalCompleted(result: TikTokModalResultPayload) {
+    setTiktokCaption(result.title);
+    if (result.updatedClip) {
+      setCurrentClip(result.updatedClip);
+    }
+
+    const shouldContinueApprove = pendingApproveAfterTikTok;
+    setPendingApproveAfterTikTok(false);
+
+    if (!result.publishedImmediately) {
+      setTiktokModalOpen(false);
+      if (shouldContinueApprove) {
+        void submitApproveRequest({
+          tiktokCaptionOverride: result.title,
+          tiktokPostSettings: result.settings,
+        });
+      }
+      return;
+    }
+
+    // TikTok published immediately via Direct Post API
+    const otherPendingPlatforms = selectedPlatforms.filter(
+      (p) => p !== "tiktok" && !lockedPublished.has(p),
+    );
+    if (shouldContinueApprove && otherPendingPlatforms.length > 0) {
+      void submitApproveRequest({
+        tiktokCaptionOverride: result.title,
+        tiktokPostSettings: result.settings,
+      });
+    } else {
+      setActionInfo(
+        "Video berhasil dikirim ke TikTok Direct Post. Diperlukan beberapa menit agar tampil di profil TikTok Anda.",
+      );
+      router.refresh();
     }
   }
 
@@ -1311,108 +1409,17 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
                 )}
               </div>
 
-              <div className="rounded-xl border border-zinc-800/90 bg-[#09090B]/70 p-3">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setSubtitleOpen((prev) => !prev)}
-                    aria-expanded={subtitleOpen}
-                    className="inline-flex items-center gap-1.5 rounded text-xs font-medium text-zinc-200 transition-colors hover:text-emerald-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-                  >
-                    <TextT size={14} weight="bold" aria-hidden="true" />
-                    <span>Edit Subtitle (Live Preview)</span>
-                  </button>
-                  <span className="font-mono text-[11px] tabular-nums text-zinc-400">
-                    {editableSegments.length} segmen
-                  </span>
-                </div>
-
-                {subtitleOpen && (
-                  <div className="animate-panel-enter mt-3 space-y-2.5 border-t border-zinc-800/80 pt-3">
-                    {editableSegments.length === 0 ? (
-                      <p className="text-[11px] text-zinc-400">
-                        Data subtitle belum tersedia untuk klip ini. Gunakan Re-Trim atau render ulang klip untuk menghasilkan segmen subtitle yang dapat diedit.
-                      </p>
-                    ) : (
-                      <>
-                        <div className="max-h-56 space-y-2 overflow-y-auto pr-1">
-                          {editableSegments.map((seg, idx) => (
-                            <div
-                              key={`${idx}-${seg.start}`}
-                              className="flex items-start gap-2"
-                            >
-                              <button
-                                type="button"
-                                onClick={() => handleSeekToSegment(seg.start)}
-                                title="Lompat ke detik ini"
-                                className="mt-1.5 shrink-0 rounded border border-zinc-800 bg-[#121215] px-1.5 py-0.5 font-mono text-[10px] tabular-nums text-zinc-300 transition-colors hover:border-emerald-500/40 hover:text-emerald-300"
-                              >
-                                {formatSecondsToTimestamp(seg.start)}
-                              </button>
-                              <input
-                                type="text"
-                                aria-label={`Subtitle segmen ${idx + 1}`}
-                                value={seg.words.map((w) => w.word).join(" ")}
-                                disabled={submittingAction !== null}
-                                onChange={(e) => {
-                                  const nextText = e.target.value;
-                                  setEditableSegments((prev) =>
-                                    prev.map((item, itemIdx) =>
-                                      itemIdx === idx
-                                        ? updateSegmentText(item, nextText)
-                                        : item,
-                                    ),
-                                  );
-                                }}
-                                className="w-full rounded-lg border border-zinc-800 bg-[#121215] px-2.5 py-1.5 text-xs text-zinc-100 placeholder:text-zinc-500 transition-colors focus:border-emerald-500/60 focus:outline-none focus:ring-2 focus:ring-emerald-400/30 disabled:opacity-60"
-                              />
-                            </div>
-                          ))}
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-2 pt-1">
-                          <button
-                            type="button"
-                            onClick={handleSaveSubtitle}
-                            disabled={
-                              submittingAction !== null || !hasSubtitleChanged
-                            }
-                            className="inline-flex min-h-9 items-center justify-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 text-xs font-medium text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-                          >
-                            {submittingAction === "subtitle" ? (
-                              <>
-                                <SpinnerGap
-                                  size={14}
-                                  weight="bold"
-                                  className="animate-spin"
-                                  aria-hidden="true"
-                                />
-                                <span>Merender Subtitle...</span>
-                              </>
-                            ) : (
-                              <>
-                                <TextT size={14} weight="bold" aria-hidden="true" />
-                                <span>Simpan &amp; Rerender Subtitle</span>
-                              </>
-                            )}
-                          </button>
-
-                          {hasSubtitleChanged && (
-                            <button
-                              type="button"
-                              onClick={() => setEditableSegments(savedSegments)}
-                              disabled={submittingAction !== null}
-                              className="inline-flex min-h-9 items-center justify-center rounded-lg border border-zinc-700 px-3 py-1.5 text-[11px] font-medium text-zinc-300 transition-colors hover:bg-zinc-800 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
-                            >
-                              Atur Ulang
-                            </button>
-                          )}
-                        </div>
-                      </>
-                    )}
-                  </div>
-                )}
-              </div>
+              {!lockedPublished.has("tiktok") && (
+                <button
+                  type="button"
+                  onClick={handleOpenDirectTikTokModal}
+                  disabled={submittingAction !== null}
+                  className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-xl border border-zinc-700 bg-[#09090B] px-4 py-2.5 text-xs font-semibold text-zinc-100 transition-[background-color,border-color,transform] duration-[100ms] [transition-timing-function:var(--ease-standard)] hover:border-emerald-500/50 hover:bg-zinc-900 hover:text-emerald-200 active:translate-y-[1px] disabled:cursor-not-allowed disabled:opacity-50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400"
+                >
+                  <CloudArrowUp size={16} weight="bold" aria-hidden="true" />
+                  <span>Post to TikTok (Direct Post)</span>
+                </button>
+              )}
 
               {confirmingReject ? (
                 <div className="animate-panel-enter space-y-2.5 rounded-xl border border-rose-500/40 bg-rose-950/25 p-3">
@@ -1538,6 +1545,17 @@ export function ClipCard({ clip, mode }: ClipCardProps) {
           ) : null}
         </div>
       )}
+      <TikTokDirectPostModal
+        open={tiktokModalOpen}
+        mode={tiktokModalMode}
+        clip={currentClip}
+        initialTitle={tiktokCaption || currentClip.hook_text || ""}
+        onClose={() => {
+          setTiktokModalOpen(false);
+          setPendingApproveAfterTikTok(false);
+        }}
+        onCompleted={handleTikTokModalCompleted}
+      />
     </article>
   );
 }

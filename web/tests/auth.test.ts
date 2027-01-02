@@ -321,4 +321,22 @@ describe("middleware (handleAuthMiddleware)", () => {
     const mwRes = await middleware(publicReq);
     expect(mwRes.headers.get("x-middleware-next")).toBe("1");
   });
+
+  it("allows HMAC-signed /api/tiktok/media/* without session cookie while protecting /api/tiktok/creator-info and /api/tiktok/direct-post", async () => {
+    const mediaReq = new NextRequest(
+      "https://auto-clip-lake.vercel.app/api/tiktok/media/clip-1?exp=1800000000&sig=abc",
+    );
+    const mediaRes = await handleAuthMiddleware(mediaReq, configuredEnv);
+    expect(mediaRes.headers.get("x-middleware-next")).toBe("1");
+
+    for (const protectedPath of [
+      "/api/tiktok/creator-info",
+      "/api/tiktok/direct-post",
+      "/api/tiktok/publish-status",
+    ]) {
+      const req = new NextRequest(`https://auto-clip-lake.vercel.app${protectedPath}`);
+      const res = await handleAuthMiddleware(req, configuredEnv);
+      expect(res.status).toBe(401);
+    }
+  });
 });

@@ -21,7 +21,12 @@ import {
   type PublishPlatform,
   type SubtitleSegment,
   type SubtitleWord,
+  type TikTokPostSettings,
 } from "@/lib/types";
+import {
+  TIKTOK_BRANDED_PRIVATE_TOOLTIP,
+  isTikTokPrivacyLevel,
+} from "@/lib/tiktok";
 
 export interface ClipRouteContext {
   params: Promise<{ id: string }>;
@@ -169,6 +174,7 @@ interface ParsedApproveBody {
   igCaption?: string | null;
   targetPlatforms?: PublishPlatform[];
   scheduledAt?: string | null;
+  tiktokPostSettings?: TikTokPostSettings | null;
 }
 
 function isPublishPlatform(value: string): value is PublishPlatform {
@@ -286,6 +292,62 @@ function parseApprovePayload(
         };
       }
       data.scheduledAt = new Date(parsedMs).toISOString();
+    }
+  }
+
+  if ("tiktokPostSettings" in record && record.tiktokPostSettings !== undefined) {
+    const rawSettings = record.tiktokPostSettings;
+    if (rawSettings === null) {
+      data.tiktokPostSettings = null;
+    } else if (typeof rawSettings !== "object" || Array.isArray(rawSettings)) {
+      return {
+        ok: false,
+        error: "Field tiktokPostSettings harus berupa objek.",
+      };
+    } else {
+      const s = rawSettings as Record<string, unknown>;
+      const privacyRaw =
+        typeof s.privacy_level === "string"
+          ? s.privacy_level.trim().toUpperCase()
+          : "";
+      if (!privacyRaw || !isTikTokPrivacyLevel(privacyRaw)) {
+        return {
+          ok: false,
+          error: "Privacy level TikTok wajib dipilih dari opsi yang valid.",
+        };
+      }
+      const brandContent = Boolean(s.brand_content_toggle);
+      const brandOrganic = Boolean(s.brand_organic_toggle);
+      if (brandContent && privacyRaw === "SELF_ONLY") {
+        return {
+          ok: false,
+          error: TIKTOK_BRANDED_PRIVATE_TOOLTIP,
+        };
+      }
+      const consentAt =
+        typeof s.consent_accepted_at === "string" &&
+        s.consent_accepted_at.trim().length > 0
+          ? s.consent_accepted_at.trim()
+          : nowDate.toISOString();
+      data.tiktokPostSettings = {
+        privacy_level: privacyRaw,
+        disable_comment:
+          typeof s.disable_comment === "boolean" ? s.disable_comment : true,
+        disable_duet:
+          typeof s.disable_duet === "boolean" ? s.disable_duet : true,
+        disable_stitch:
+          typeof s.disable_stitch === "boolean" ? s.disable_stitch : true,
+        brand_organic_toggle: brandOrganic,
+        brand_content_toggle: brandContent,
+        creator_nickname:
+          typeof s.creator_nickname === "string" ? s.creator_nickname : null,
+        creator_username:
+          typeof s.creator_username === "string" ? s.creator_username : null,
+        consent_accepted_at: consentAt,
+        consent_policy_version: brandContent
+          ? "branded_and_music"
+          : "music_only",
+      };
     }
   }
 
@@ -450,6 +512,9 @@ export function createClipActionHandlers(deps?: ClipActionHandlersDeps) {
       }
       if ("igCaption" in parsedBody.data) {
         patch.ig_caption = parsedBody.data.igCaption;
+      }
+      if ("tiktokPostSettings" in parsedBody.data) {
+        patch.tiktok_post_settings = parsedBody.data.tiktokPostSettings ?? null;
       }
 
       if (!needsImmediateDispatch && effectiveScheduledAt) {

@@ -12,8 +12,19 @@ import type {
   SubtitleCorrectionScope,
   SubtitleEditLogItem,
   SubtitleLearningStats,
+  TikTokPostSettings,
   VideoQueueItem,
 } from "@/lib/types";
+
+export interface TikTokStoredOAuthTokens {
+  refreshToken: string;
+  accessToken?: string | null;
+  accessTokenExpiresAt?: string | null;
+  openId?: string | null;
+  scope?: string | null;
+  refreshExpiresIn?: number | null;
+  updatedAt?: string | null;
+}
 
 export type { QueuePauseState };
 
@@ -70,8 +81,11 @@ export interface WebRepository {
   deleteQueueItem(id: string): Promise<void>;
   getQueuePauseState(): Promise<QueuePauseState>;
   setQueuePaused(paused: boolean): Promise<QueuePauseState>;
+  getTikTokOAuthTokens?(): Promise<TikTokStoredOAuthTokens | null>;
   saveTikTokOAuthTokens?(input: {
     refreshToken: string;
+    accessToken?: string | null;
+    accessTokenExpiresAt?: string | null;
     openId?: string | null;
     scope?: string | null;
     refreshExpiresIn?: number | null;
@@ -263,6 +277,12 @@ function normalizeClipRow(raw: Record<string, unknown>): ClipItem {
     validation_status: raw.validation_status as ClipValidationStatus,
     target_platforms: targetPlatforms,
     publish_results: publishResults,
+    tiktok_post_settings:
+      raw.tiktok_post_settings &&
+      typeof raw.tiktok_post_settings === "object" &&
+      !Array.isArray(raw.tiktok_post_settings)
+        ? (raw.tiktok_post_settings as TikTokPostSettings)
+        : null,
     scheduled_at:
       typeof raw.scheduled_at === "string" ? raw.scheduled_at : null,
     validated_at:
@@ -557,8 +577,65 @@ export class SupabaseWebRepository implements WebRepository {
     };
   }
 
+  async getTikTokOAuthTokens(): Promise<TikTokStoredOAuthTokens | null> {
+    const { data, error } = await this.client
+      .from("app_settings")
+      .select("value, updated_at")
+      .eq("key", "tiktok_oauth_tokens")
+      .limit(1);
+
+    if (error) {
+      throw new Error(
+        `Gagal membaca token OAuth TikTok dari Supabase: ${error.message}`,
+      );
+    }
+
+    if (!data || data.length === 0) {
+      return null;
+    }
+
+    const row = data[0] as { value?: unknown; updated_at?: unknown };
+    const value =
+      row.value && typeof row.value === "object" && !Array.isArray(row.value)
+        ? (row.value as Record<string, unknown>)
+        : null;
+    const refreshToken =
+      typeof value?.refresh_token === "string"
+        ? value.refresh_token.trim()
+        : "";
+    if (!refreshToken) {
+      return null;
+    }
+
+    return {
+      refreshToken,
+      accessToken:
+        typeof value?.access_token === "string" && value.access_token.trim()
+          ? value.access_token.trim()
+          : null,
+      accessTokenExpiresAt:
+        typeof value?.access_token_expires_at === "string"
+          ? value.access_token_expires_at
+          : null,
+      openId: typeof value?.open_id === "string" ? value.open_id : null,
+      scope: typeof value?.scope === "string" ? value.scope : null,
+      refreshExpiresIn:
+        typeof value?.refresh_expires_in === "number"
+          ? value.refresh_expires_in
+          : null,
+      updatedAt:
+        typeof row.updated_at === "string"
+          ? row.updated_at
+          : typeof value?.updated_at === "string"
+            ? value.updated_at
+            : null,
+    };
+  }
+
   async saveTikTokOAuthTokens(input: {
     refreshToken: string;
+    accessToken?: string | null;
+    accessTokenExpiresAt?: string | null;
     openId?: string | null;
     scope?: string | null;
     refreshExpiresIn?: number | null;
@@ -568,6 +645,10 @@ export class SupabaseWebRepository implements WebRepository {
       refresh_token: input.refreshToken.trim(),
       updated_at: updatedAt,
     };
+    if (input.accessToken) valuePayload.access_token = input.accessToken.trim();
+    if (input.accessTokenExpiresAt) {
+      valuePayload.access_token_expires_at = input.accessTokenExpiresAt;
+    }
     if (input.openId) valuePayload.open_id = input.openId;
     if (input.scope) valuePayload.scope = input.scope;
     if (typeof input.refreshExpiresIn === "number") {

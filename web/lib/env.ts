@@ -20,6 +20,10 @@ export interface WebEnv {
   tiktokClientSecret: string | null;
   tiktokRedirectUri: string | null;
   tiktokScopes: string;
+  tiktokRefreshToken: string | null;
+  tiktokAccessToken: string | null;
+  tiktokUploadSource: "PULL_FROM_URL" | "FILE_UPLOAD";
+  appBaseUrl: string | null;
   hasAuth: boolean;
   hasSupabase: boolean;
   hasGithub: boolean;
@@ -74,6 +78,12 @@ export function getWebEnv(env: NodeJS.ProcessEnv = process.env): WebEnv {
   const tiktokScopes =
     clean(env.TIKTOK_SCOPES) ??
     "user.info.basic,video.upload,video.publish";
+  const tiktokRefreshToken = clean(env.TIKTOK_REFRESH_TOKEN);
+  const tiktokAccessToken = clean(env.TIKTOK_ACCESS_TOKEN);
+  const rawUploadSource = (clean(env.TIKTOK_UPLOAD_SOURCE) ?? "PULL_FROM_URL").toUpperCase();
+  const tiktokUploadSource: "PULL_FROM_URL" | "FILE_UPLOAD" =
+    rawUploadSource === "FILE_UPLOAD" ? "FILE_UPLOAD" : "PULL_FROM_URL";
+  const appBaseUrl = cleanUrl(env.APP_BASE_URL);
 
   const hasAuth = Boolean(adminPassword && sessionSecret);
   const hasSupabase = Boolean(supabaseUrl && supabaseServiceRoleKey);
@@ -105,6 +115,10 @@ export function getWebEnv(env: NodeJS.ProcessEnv = process.env): WebEnv {
     tiktokClientSecret,
     tiktokRedirectUri,
     tiktokScopes,
+    tiktokRefreshToken,
+    tiktokAccessToken,
+    tiktokUploadSource,
+    appBaseUrl,
     hasAuth,
     hasSupabase,
     hasGithub,

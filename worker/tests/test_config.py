@@ -171,7 +171,7 @@ def test_load_settings_publisher_defaults_and_overrides(monkeypatch: pytest.Monk
     assert defaults.ig_graph_base_url == "https://graph.facebook.com/v21.0"
     assert defaults.ig_poll_interval_sec == 5
     assert defaults.ig_poll_timeout_sec == 180
-    assert defaults.tiktok_post_mode == "inbox"
+    assert defaults.tiktok_post_mode == "direct"
     assert defaults.tiktok_privacy_level == "SELF_ONLY"
     assert defaults.tiktok_upload_source == "FILE_UPLOAD"
     assert defaults.tiktok_poll_interval_sec == 5

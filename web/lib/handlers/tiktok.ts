@@ -22,6 +22,8 @@ export function resolveTikTokRedirectUri(req: NextRequest, cfg: WebEnv): string 
 
 export interface TikTokOAuthTokenSaveInput {
   refreshToken: string;
+  accessToken?: string | null;
+  accessTokenExpiresAt?: string | null;
   openId?: string | null;
   scope?: string | null;
   refreshExpiresIn?: number | null;
@@ -139,8 +141,14 @@ export function createTikTokOAuthHandlers(
 
       let savedToSupabase = false;
       if (tokens.refresh_token) {
+        const accessTokenExpiresAt =
+          tokens.access_token && typeof tokens.expires_in === "number"
+            ? new Date(Date.now() + tokens.expires_in * 1000).toISOString()
+            : null;
         const saveInput: TikTokOAuthTokenSaveInput = {
           refreshToken: tokens.refresh_token,
+          ...(tokens.access_token ? { accessToken: tokens.access_token } : {}),
+          ...(accessTokenExpiresAt ? { accessTokenExpiresAt } : {}),
           openId: tokens.open_id ?? null,
           scope: tokens.scope ?? cfg.tiktokScopes,
           refreshExpiresIn: tokens.refresh_expires_in ?? null,

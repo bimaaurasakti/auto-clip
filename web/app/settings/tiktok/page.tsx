@@ -8,6 +8,7 @@ import {
   WarningCircle,
 } from "@phosphor-icons/react/dist/ssr";
 import { getWebEnv } from "@/lib/env";
+import { TikTokConnectedAccountCard } from "@/components/TikTokConnectedAccountCard";
 
 export const metadata: Metadata = {
   title: "TikTok Integration — AutoClip Studio",
@@ -141,6 +142,8 @@ export default function TikTokSettingsPage() {
           </Link>
         </div>
       </section>
+
+      <TikTokConnectedAccountCard />
 
       <section className="rounded-2xl border border-zinc-800 bg-[#121215] p-6">
         <div className="flex items-center gap-2 text-sm font-semibold text-zinc-100">

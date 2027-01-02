@@ -55,7 +55,7 @@ jobs:
           TIKTOK_CLIENT_SECRET: ${{ secrets.TIKTOK_CLIENT_SECRET }}
           TIKTOK_REFRESH_TOKEN: ${{ secrets.TIKTOK_REFRESH_TOKEN }}
           TIKTOK_ACCESS_TOKEN: ${{ secrets.TIKTOK_ACCESS_TOKEN }}
-          TIKTOK_POST_MODE: ${{ vars.TIKTOK_POST_MODE || 'inbox' }}
+          TIKTOK_POST_MODE: ${{ vars.TIKTOK_POST_MODE || 'direct' }}
           TIKTOK_PRIVACY_LEVEL: ${{ vars.TIKTOK_PRIVACY_LEVEL || 'SELF_ONLY' }}
           TIKTOK_UPLOAD_SOURCE: ${{ vars.TIKTOK_UPLOAD_SOURCE || 'FILE_UPLOAD' }}
         run: |

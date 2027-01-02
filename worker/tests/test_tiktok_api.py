@@ -252,3 +252,118 @@ def test_publish_tiktok_video_uses_token_loader_and_persists_rotated_refresh_tok
     assert saved_bundles[0]["refresh_token"] == "rt-rotated-NEW"
     assert saved_bundles[0]["open_id"] == "oid-1"
 
+
+def test_publish_tiktok_direct_sends_user_consented_post_settings_and_checks_creator_info() -> None:
+    captured_init: list[dict] = []
+    called_creator_info = {"n": 0}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/post/publish/creator_info/query/"):
+            called_creator_info["n"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "creator_nickname": "Bima Studio",
+                        "privacy_level_options": ["PUBLIC_TO_EVERYONE", "SELF_ONLY"],
+                        "comment_disabled": False,
+                        "duet_disabled": True,
+                        "stitch_disabled": False,
+                        "max_video_post_duration_sec": 180,
+                    },
+                    "error": {"code": "ok", "message": ""},
+                },
+            )
+        if request.url.path.endswith("/post/publish/video/init/"):
+            captured_init.append(json.loads(request.content.decode("utf-8")))
+            return httpx.Response(200, json={"data": {"publish_id": "v_dir_settings"}, "error": {"code": "ok"}})
+        if request.url.path.endswith("/status/fetch/"):
+            return httpx.Response(200, json={"data": {"status": "PUBLISH_COMPLETE"}, "error": {"code": "ok"}})
+        return httpx.Response(404)
+
+    clip = {
+        "tiktok_caption": "Compliant direct post #fyp",
+        "video_url": "https://auto-clip-lake.vercel.app/api/tiktok/media/c1?exp=9&sig=x",
+        "start_time": 10.0,
+        "end_time": 45.0,
+        "tiktok_post_settings": {
+            "privacy_level": "PUBLIC_TO_EVERYONE",
+            "disable_comment": False,
+            "disable_duet": False,  # creator duet_disabled=True => must force True
+            "disable_stitch": True,
+            "brand_organic_toggle": True,
+            "brand_content_toggle": False,
+        },
+    }
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        res = publish_tiktok_video(
+            clip,
+            settings=_settings(tiktok_post_mode="direct", tiktok_upload_source="PULL_FROM_URL"),
+            http_client=client,
+            sleep_fn=lambda _: None,
+        )
+
+    assert res.status == "PUBLISHED"
+    assert called_creator_info["n"] == 1
+    post_info = captured_init[0]["post_info"]
+    assert post_info["privacy_level"] == "PUBLIC_TO_EVERYONE"
+    assert post_info["disable_comment"] is False
+    assert post_info["disable_duet"] is True
+    assert post_info["disable_stitch"] is True
+    assert post_info["brand_organic_toggle"] is True
+    assert post_info["brand_content_toggle"] is False
+
+
+def test_publish_tiktok_direct_rejects_branded_private_and_exceeded_duration() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/post/publish/creator_info/query/"):
+            return httpx.Response(
+                200,
+                json={
+                    "data": {
+                        "creator_nickname": "Bima Studio",
+                        "privacy_level_options": ["PUBLIC_TO_EVERYONE", "SELF_ONLY"],
+                        "max_video_post_duration_sec": 30,
+                    },
+                    "error": {"code": "ok", "message": ""},
+                },
+            )
+        return httpx.Response(404)
+
+    with httpx.Client(transport=httpx.MockTransport(handler)) as client:
+        # Point 3b: Branded Content + SELF_ONLY blocked before upload
+        branded_private = publish_tiktok_video(
+            {
+                "tiktok_caption": "Sponsored",
+                "video_url": "https://cdn.example.com/clip.mp4",
+                "start_time": 0.0,
+                "end_time": 20.0,
+                "tiktok_post_settings": {
+                    "privacy_level": "SELF_ONLY",
+                    "brand_content_toggle": True,
+                },
+            },
+            settings=_settings(tiktok_post_mode="direct", tiktok_upload_source="PULL_FROM_URL"),
+            http_client=client,
+        )
+        assert branded_private.status == "FAILED"
+        assert "private" in (branded_private.error or "").lower()
+
+        # Point 1c: Duration exceeds max_video_post_duration_sec (30s)
+        too_long = publish_tiktok_video(
+            {
+                "tiktok_caption": "Too long",
+                "video_url": "https://cdn.example.com/clip.mp4",
+                "start_time": 0.0,
+                "end_time": 45.0,
+                "tiktok_post_settings": {
+                    "privacy_level": "PUBLIC_TO_EVERYONE",
+                },
+            },
+            settings=_settings(tiktok_post_mode="direct", tiktok_upload_source="PULL_FROM_URL"),
+            http_client=client,
+        )
+        assert too_long.status == "FAILED"
+        assert "30" in (too_long.error or "")
+

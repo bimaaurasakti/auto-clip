@@ -187,11 +187,15 @@ describe("TikTok OAuth handlers", () => {
     expect(res.status).toBe(200);
     const data = await res.json();
     expect(data.savedToSupabase).toBe(true);
-    expect(saveTokensMock).toHaveBeenCalledWith({
-      refreshToken: "rft_auto_save_999",
-      openId: "oid_77",
-      scope: "user.info.basic,video.upload",
-      refreshExpiresIn: 31536000,
-    });
+    expect(saveTokensMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        refreshToken: "rft_auto_save_999",
+        accessToken: "act_2",
+        accessTokenExpiresAt: expect.any(String),
+        openId: "oid_77",
+        scope: "user.info.basic,video.upload",
+        refreshExpiresIn: 31536000,
+      }),
+    );
   });
 });
